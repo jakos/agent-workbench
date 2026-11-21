@@ -1377,6 +1377,104 @@ class PhaseGateTest(GateFixture):
         }
         self.assertIsNone(gate.hook(launch, home=self.home))
 
+    def test_status_reads_are_not_mutations(self) -> None:
+        self.start()
+        reads = (
+            "cat .work/t1/status.md 2>&1",
+            "cat .work/t1/status.md 2>/dev/null",
+            "cat .work/t1/status.md >/dev/null",
+            "grep phase .work/t1/status.md > out.txt",
+            "head -n 5 .work/t1/status.md",
+            "tail .work/t1/status.md",
+            "Get-Content .work/t1/status.md 2>$null",
+            "cat .work/a/status.md .work/b/status.md .work/t1/status.md 2>&1",
+            (
+                "uv run --script plugins/task-flow/scripts/phase_gate.py initialize"
+                " --task-dir .work/t1; cat .work/t1/status.md 2>&1"
+            ),
+        )
+        for with_context in (False, True):
+            if with_context:
+                gate.hook({**PROMPT, "cwd": str(self.project)}, home=self.home)
+            for tool in ("Bash", "PowerShell"):
+                for command in reads:
+                    payload = {
+                        "cwd": str(self.project),
+                        "tool_name": tool,
+                        "tool_input": {"command": command},
+                    }
+                    if with_context:
+                        payload["session_id"] = PROMPT["session_id"]
+                    with self.subTest(tool=tool, context=with_context, command=command):
+                        self.assertIsNone(gate.hook(payload, home=self.home))
+        self.assertNotIn(
+            "direct-status-mutation",
+            [entry["action"] for entry in gate.log_entries(self.task)],
+        )
+
+    def test_status_write_forms_stay_refused(self) -> None:
+        self.start()
+        writes = (
+            "echo x > .work/t1/status.md",
+            "echo x >.work/t1/status.md",
+            "echo x >> .work/t1/status.md",
+            "echo x 1> .work/t1/status.md",
+            "echo x >| .work/t1/status.md",
+            'echo x > ".work/t1/status.md"',
+            "cat a 2>&1 > .work/t1/status.md",
+            "$p = '.work/t1/status.md'; 'x' > $p",
+            "echo x | tee .work/t1/status.md",
+            "sed -i s/a/b/ .work/t1/status.md",
+            "perl -pi -e s/a/b/ .work/t1/status.md",
+            "python -c \"open('.work/t1/status.md','w')\"",
+            "python3 -c \"open('.work/t1/status.md','w')\"",
+            "Set-Content -Path .work/t1/status.md -Value x",
+            "Add-Content .work/t1/status.md x",
+            "'x' | Out-File .work/t1/status.md",
+        )
+        gate.hook({**PROMPT, "cwd": str(self.project)}, home=self.home)
+        for tool in ("Bash", "PowerShell"):
+            for command in writes:
+                payload = {
+                    "cwd": str(self.project),
+                    "session_id": PROMPT["session_id"],
+                    "tool_name": tool,
+                    "tool_input": {"command": command},
+                }
+                with self.subTest(tool=tool, command=command):
+                    self.assertIn("direct status", gate.hook(payload, home=self.home))
+                    self.assertEqual(
+                        gate.log_entries(self.task)[-1]["action"],
+                        "direct-status-mutation",
+                    )
+        for tool in ("Bash", "PowerShell"):
+            payload = {
+                "cwd": str(self.project),
+                "tool_name": tool,
+                "tool_input": {"command": "echo x > .work/t1/status.md"},
+            }
+            with self.subTest(tool=tool, context=False):
+                self.assertIsNotNone(gate.hook(payload, home=self.home))
+
+    def test_status_write_classifies_redirect_targets(self) -> None:
+        for command in (
+            "cat a.md > b.txt",
+            "cat status.md 2>&1",
+            "cat status.md *>&1",
+            "Get-Content status.md 2>$NULL",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(gate.status_write(command))
+        for command in (
+            "echo x *> status.md",
+            "cat status.md >",
+            "cat status.md > $(echo out)",
+            "cat status.md > %OUT%",
+            "cat status.md >(cat)",
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(gate.status_write(command))
+
     def test_record_finish_hook_checks_review_before_generation(self) -> None:
         self.start()
         payload = {

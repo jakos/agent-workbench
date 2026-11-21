@@ -1338,17 +1338,7 @@ def hook(payload: dict, *, home: Path | None = None) -> str | None:
         re.search(r"(?:^|/)\.work/[^/]+/status\.md$", path)
     )
     shell = tool in ("Bash", "PowerShell")
-    status_mutation = (
-        shell
-        and "status.md" in command
-        and bool(
-            re.search(
-                r"\b(Set-Content|Add-Content|Out-File|sed|perl|python|python3|tee)\b|>",
-                command,
-                re.IGNORECASE,
-            )
-        )
-    )
+    status_mutation = shell and status_write(command)
     # Match a program argument, not filenames in tests, read commands or Git history.
     script_path = r"[^\s\"';&|\r\n]*[/\\]scripts[/\\](?:implement|gates|task_record|prune_task)\.py"
     quoted_script_path = script_path.replace(r"\s", "")
@@ -1508,6 +1498,37 @@ def hook_main() -> int:
         print(reason, file=sys.stderr)
         return 2
     return 0
+
+
+def status_write(command: str) -> bool:
+    """Return whether a shell command that names `status.md` may write it.
+
+    Writer words count anywhere. Each output redirection is harmless only when its
+    target is a file-descriptor duplication, `$null`, or a literal path that does not
+    name `status.md`; any other redirect, including a missing or non-literal target,
+    counts as a write (fail closed).
+    """
+    if "status.md" not in command:
+        return False
+    if re.search(
+        r"\b(Set-Content|Add-Content|Out-File|sed|perl|python|python3|tee)\b",
+        command,
+        re.IGNORECASE,
+    ):
+        return True
+    for redirect in re.finditer(
+        r"(?:\d+|\*|&)?>>?\|?\s*"
+        r"(?P<target>&(?:\d+|-)(?=$|[\s;&|<>()])|\"[^\"]*\"|'[^']*'|[^\s;&|<>()]+)?",
+        command,
+    ):
+        target = redirect["target"]
+        if target is None:
+            return True
+        if re.fullmatch(r"&(?:\d+|-)", target) or target.casefold() == "$null":
+            continue
+        if re.search(r"[$`%({]", target) or "status.md" in target:
+            return True
+    return False
 
 
 def main(argv: list[str] | None = None) -> int:

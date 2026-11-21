@@ -143,11 +143,11 @@ task, and no enforcement is loosened by this page.
 
 ### DE14: Read-only shell commands that mention status.md are refused
 - Incident: none
-- Enforced at: `plugins/task-flow/scripts/phase_gate.py:1213`, `plugins/task-flow/scripts/phase_gate.py:1336`, `plugins/task-flow/scripts/phase_gate.py:1347`
-- How it blocks: a shell command counts as a status mutation when it names `status.md` and contains `>` or a word like `python` or `sed`, so `cat <task>/status.md 2>&1` is refused, either as "missing or ambiguous explicit task context" (several tasks named) or as a direct status mutation; the task hook-status-read-false-positive records this and is not yet implemented.
-- Automatic run: partly — the Read tool reads `status.md` without the hook; shell reads with a redirect are refused.
-- Remedy: count a redirect only when its target is a `status.md` path and treat pure readers as reads; keep every write form refused.
-- Follow-up: hook-command-precision
+- Enforced at: `plugins/task-flow/scripts/phase_gate.py:1368`, `plugins/task-flow/scripts/phase_gate.py:1213`
+- How it blocks: before this fix a shell command counted as a status mutation when it named `status.md` and contained any `>` (also `2>&1` or `>/dev/null`) or a writer word, so `cat <task>/status.md 2>&1` was refused, either as "missing or ambiguous explicit task context" (several tasks named) or as a direct status mutation; now `status_write` counts only a redirect whose target is a `status.md` path or a non-literal target (a variable, an expression, a missing target), or a writer word (`Set-Content`, `Add-Content`, `Out-File`, `sed`, `perl`, `python`, `python3`, `tee`).
+- Automatic run: partly — fixed in the repository, but the installed plugin keeps refusing shell reads with a redirect until a release ships the fix (see Self-hosting); the Read tool reads `status.md` without the hook meanwhile.
+- Remedy: count a redirect only when its target is a `status.md` path and treat pure readers as reads; keep every write form refused. A read combined with a writer word (for example `| python`) is still refused by design.
+- Follow-up: none — fixed by hook-status-read-false-positive; every write form of status.md stays refused
 
 ### DE15: Autonomous preset refuses every gated action
 - Incident: none
@@ -250,7 +250,7 @@ contracts decide whether a round can complete without a human message.
 ### hook-command-precision
 
 Make the witness and status-mutation hooks judge operands instead of raw command text
-(DE01, DE14) and make hook start-up reliable (DE19). Must not loosen: every write,
+(DE01) and make hook start-up reliable (DE19). Must not loosen: every write,
 deletion or replacement of `.work/.approval-witnesses/` or its ancestors, and every
 write form of a task's `status.md`, stays refused; `onFailure: block` stays.
 
