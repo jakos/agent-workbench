@@ -206,11 +206,12 @@ Release skips its approval gate only for `policy.py decide release` returning
 
 ## Choosing each role's model
 
-In a dual-host project (with `.codex/task-flow.models.toml`), select external
-producer and implementer profiles and the script checker in each host's model
-configuration. This dispatches through the shared task-operation lock. The Claude
-hook refuses native Task Flow roles in dual-host projects because their lifetime
-is outside that lock. Projects with only Claude configuration keep native roles.
+In a dual-host project (with `.codex/task-flow.models.toml`), the rule is one task,
+one host: each task runs in the host that started its implementation. The pin in
+`<task-dir>/.implementer-host.json` refuses dispatch through a second host while that task is implementing, checking or
+reviewing, so two hosts never drive the same task. Native Claude roles stay available in Claude sessions; external producer and
+implementer profiles and the script checker dispatch through the shared
+task-operation lock when both hosts should be able to pick up any task.
 
 At the start of every phase that runs a subagent, run `models.py roles` once from the
 repository root:

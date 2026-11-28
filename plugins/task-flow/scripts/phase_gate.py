@@ -1316,19 +1316,6 @@ def hook(payload: dict, *, home: Path | None = None) -> str | None:
         if denial:
             return "workflow gate: " + denial
     launch_role = inputs.get("subagent_type")
-    if (
-        tool in ("Agent", "Task")
-        and launch_role
-        in {
-            "task-flow:planner",
-            "task-flow:implementer",
-            "task-flow:checker",
-            "task-flow:reviewer",
-            "task-flow:backlog",
-        }
-        and (project / ".codex" / "task-flow.models.toml").is_file()
-    ):
-        return "workflow gate: dual-host tasks require a shared runner; select an external role or script checker"
     launch = tool in ("Agent", "Task") and launch_role in (
         "task-flow:implementer",
         "task-flow:checker",

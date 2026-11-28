@@ -435,6 +435,32 @@ class WorkflowHookTest(GateFixture):
                         )
                     )
 
+    def test_native_roles_are_not_refused_in_a_dual_host_project(self) -> None:
+        codex = self.project / ".codex" / "task-flow.models.toml"
+        codex.parent.mkdir()
+        codex.write_text("[roles]\nimplementer = 'codex-impl'\n", encoding="utf-8")
+        payload = {
+            **MAIN_LAUNCH,
+            "cwd": str(self.project),
+            "tool_input": {
+                "subagent_type": "task-flow:implementer",
+                "prompt": f"Task directory: {self.task}\n",
+            },
+        }
+        with_codex = gate.hook(payload, home=self.home) or ""
+        self.assertNotIn("dual-host", with_codex)
+        codex.unlink()
+        # The outcome is the same as without Codex configuration.
+        self.assertEqual(gate.hook(payload, home=self.home) or "", with_codex)
+        for role in ("planner", "reviewer", "backlog"):
+            with self.subTest(role=role):
+                codex.write_text("", encoding="utf-8")
+                launch = {
+                    **payload,
+                    "tool_input": {"subagent_type": f"task-flow:{role}", "prompt": ""},
+                }
+                self.assertIsNone(gate.hook(launch, home=self.home))
+
     def test_main_session_launch_uses_a_blocking_hook(self) -> None:
         config = json.loads(
             (GUARD.parent.parent / "hooks" / "hooks.json").read_text(encoding="utf-8")

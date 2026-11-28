@@ -65,9 +65,10 @@ using the shipped [policy](../templates/policy.toml) and
 `${CODEX_HOME}/task-flow/models.toml` (default `~/.codex`). Claude retains its
 existing `.claude` files. Use the script checker and
 Git worktrees. The Codex and Claude Code installations use the same task
-files and policy. Configure external roles for Claude as well when both
-hosts coordinate tasks in the same checkout. Native Claude role calls cannot
-hold the shared lock and are refused in a dual-host project.
+files and policy. The rule is one task, one host: the
+implementer host pin refuses a second host on a task that is implementing, checking or reviewing.
+Native Claude roles stay available in Claude sessions; configure external roles for
+Claude as well when either host should be able to pick up any task.
 
 ## Approval and finish
 
