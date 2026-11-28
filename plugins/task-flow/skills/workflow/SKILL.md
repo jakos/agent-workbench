@@ -319,8 +319,9 @@ If the prompt hook is unavailable, there is no human approval or grant fallback.
 Existing `--auto`/policy approval may proceed only where policy permits; it never
 grants extra rounds or bypasses stop rules.
 See orchestration → Policy for full commands and partial-write recovery.
-Repository-root `.work/.approval-witnesses/`, including temporary, lock and consumed
-files, is reserved for trusted authorization code; model tools must never mutate it.
+The witness root `~/.claude/task-flow/approval-witnesses/` (outside the repository), including
+temporary, lock and consumed files, is reserved for trusted authorization code; model
+tools must never mutate it.
 
 When the delivered policy reader reports configured mode, `scripts/phase_gate.py`
 owns phase/round/approval transitions. Follow orchestration.md's enforced-transition
@@ -408,7 +409,12 @@ Execution still requires the ordinary approved plan. After preflight `implement.
 publishes one `implementer-routing/1` JSON History event for the attempt and copies it
 under `routing` in every impl JSON. It includes inputs, thresholds, band, starting
 profile, plan/rule digests and attempt identity; actual profile/model/fallback remain
-separate. Resume reuses the pin; incompatible drift refuses before model contact.
+separate. Resume reuses the pin. A configuration change between implementer rounds
+re-pins: `implement.py` records an `implementer-route-repinned` History line with the
+old and new route and the reason, then the new pin, before the next round starts. A
+change during a round (its `impl-<n>` progress or metrics exist) and any plan change
+still refuse before model contact. The host pin in `.implementer-host.json` follows
+the same rule.
 Existing authorized epic retry History and archived spend identify a fresh attempt;
 old selection events remain. Never escalate a model on failure or enable routing on
 an already-started unpinned attempt without an explicit restart/retry.

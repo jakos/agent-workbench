@@ -23,6 +23,7 @@ import policy
 import role_contracts
 import signed_approval
 import workflow_lock
+from guard import role_denial
 from rules import witness_command, witness_write
 
 PHASES = {
@@ -1315,19 +1316,6 @@ def hook(payload: dict, *, home: Path | None = None) -> str | None:
         if denial:
             return "workflow gate: " + denial
     launch_role = inputs.get("subagent_type")
-    if (
-        tool in ("Agent", "Task")
-        and launch_role
-        in {
-            "task-flow:planner",
-            "task-flow:implementer",
-            "task-flow:checker",
-            "task-flow:reviewer",
-            "task-flow:backlog",
-        }
-        and (project / ".codex" / "task-flow.models.toml").is_file()
-    ):
-        return "workflow gate: dual-host tasks require a shared runner; select an external role or script checker"
     launch = tool in ("Agent", "Task") and launch_role in (
         "task-flow:implementer",
         "task-flow:checker",
@@ -1338,17 +1326,7 @@ def hook(payload: dict, *, home: Path | None = None) -> str | None:
         re.search(r"(?:^|/)\.work/[^/]+/status\.md$", path)
     )
     shell = tool in ("Bash", "PowerShell")
-    status_mutation = (
-        shell
-        and "status.md" in command
-        and bool(
-            re.search(
-                r"\b(Set-Content|Add-Content|Out-File|sed|perl|python|python3|tee)\b|>",
-                command,
-                re.IGNORECASE,
-            )
-        )
-    )
+    status_mutation = shell and status_write(command)
     # Match a program argument, not filenames in tests, read commands or Git history.
     script_path = r"[^\s\"';&|\r\n]*[/\\]scripts[/\\](?:implement|gates|task_record|prune_task)\.py"
     quoted_script_path = script_path.replace(r"\s", "")
@@ -1502,12 +1480,51 @@ def hook_main() -> int:
     try:
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         reason = hook(payload)
+        if (
+            reason is None
+            and isinstance(payload, dict)
+            and payload.get("hook_event_name", "PreToolUse") != "UserPromptSubmit"
+        ):
+            # The one PreToolUse process also applies the role rules of guard.py.
+            denial = role_denial(payload)
+            reason = f"task-flow: {denial}" if denial else None
     except (ValueError, TypeError, OSError):
         reason = "workflow hook payload unavailable"
     if reason:
         print(reason, file=sys.stderr)
         return 2
     return 0
+
+
+def status_write(command: str) -> bool:
+    """Return whether a shell command that names `status.md` may write it.
+
+    Writer words count anywhere. Each output redirection is harmless only when its
+    target is a file-descriptor duplication, `$null`, or a literal path that does not
+    name `status.md`; any other redirect, including a missing or non-literal target,
+    counts as a write (fail closed).
+    """
+    if "status.md" not in command:
+        return False
+    if re.search(
+        r"\b(Set-Content|Add-Content|Out-File|sed|perl|python|python3|tee)\b",
+        command,
+        re.IGNORECASE,
+    ):
+        return True
+    for redirect in re.finditer(
+        r"(?:\d+|\*|&)?>>?\|?\s*"
+        r"(?P<target>&(?:\d+|-)(?=$|[\s;&|<>()])|\"[^\"]*\"|'[^']*'|[^\s;&|<>()]+)?",
+        command,
+    ):
+        target = redirect["target"]
+        if target is None:
+            return True
+        if re.fullmatch(r"&(?:\d+|-)", target) or target.casefold() == "$null":
+            continue
+        if re.search(r"[$`%({]", target) or "status.md" in target:
+            return True
+    return False
 
 
 def main(argv: list[str] | None = None) -> int:

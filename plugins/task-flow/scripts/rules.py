@@ -4,8 +4,9 @@
 # ///
 """Task-flow's denial rules in one place, shared by scripts/guard.py and scripts/implement.py.
 
-`guard.py` (the PreToolUse hook) calls `check_command` / `check_write` with the Claude
-subagent's role; `implement.py` (the external implementer) calls them with the
+`guard.py` (its `role_denial` runs inside the single PreToolUse hook process,
+`phase_gate.py hook`) calls `check_command` / `check_write` with the Claude subagent's
+role; `implement.py` (the external implementer) calls them with the
 `external-implementer` role. Both callers are therefore held to the same rules by one
 implementation. Each function returns None to allow the call, or the denial reason as
 plain text; the callers add their own prefix (`task-flow: ` in the hook's
@@ -14,9 +15,10 @@ ValueError.
 
 Rules per role:
 
-- every session and role: no model-side witness issuance or
-  mutation of repository-root .work/.approval-witnesses/ and its ancestors. The
-  guard applies these checks before selecting a role. Bare consumer CLIs are allowed.
+- every session and role: no model-side witness issuance and no mutation of the
+  witness root (`approval_witness.root()`, outside every repository) or anything in
+  it. The guard applies these checks before selecting a role. Bare consumer CLIs are
+  allowed.
 
 - planner, implementer, checker, reviewer, backlog (the Claude agents): writes are
   confined to a `.work/` directory (the implementer may write anywhere); no push, no
@@ -60,9 +62,12 @@ Stdlib only, started by `uv run --script` or imported as a sibling module by gua
 implement.py, so it runs on macOS, Linux and Windows.
 """
 
+import os
 import posixpath
 import re
 from pathlib import Path
+
+import approval_witness
 
 ROLES = frozenset(
     {
@@ -206,45 +211,127 @@ def _normalized_path(path: str) -> str:
     return posixpath.normpath("/".join(parts))
 
 
-def witness_write(path: str, cwd: str | Path | None = None) -> str | None:
-    """Protect the complete reserved directory, including replacement of ancestors."""
-    normalized = _normalized_path(path)
-    parts = normalized.split("/")
-    protected = ".approval-witnesses" in parts
-    protected |= normalized in (".work", ".", "..") or normalized.endswith("/.work")
-    if cwd is not None:
-        here = Path(cwd).resolve()
-        project = here
-        for parent in (here, *here.parents):
-            if parent.name == "worktree" and parent.parent.parent.name == ".work":
-                project = parent.parent.parent.parent
-                break
-            if (parent / ".git").exists():
-                project = parent
-                break
-        root = _normalized_path(str(project))
-        absolute = normalized
-        if not posixpath.isabs(absolute) and not re.match(r"^[a-z]:/", absolute):
-            absolute = posixpath.normpath(_normalized_path(str(here)) + "/" + absolute)
-        reserved = root + "/.work/.approval-witnesses"
-        candidates = [absolute]
+NO_HOME = "cannot locate the authorization witness root (no home directory)"
+
+# Variables that move the witness root: the explicit override and the home directory
+# it falls back to. Only an assignment refuses, not a mention.
+ROOT_VARIABLES = (
+    approval_witness.ROOT_VARIABLE,
+    "HOME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+)
+_NAMES = "|".join(ROOT_VARIABLES)
+ROOT_ASSIGNMENT = re.compile(
+    # POSIX and cmd names are case-sensitive here, so `home = 1` in a one-liner passes.
+    r"(?:(?<![\w$-])(?:" + _NAMES + r")\s*=)"
+    r"|(?:\b(?:export|setx|unset|setenv|set)\s+(?:-\w+\s+)*(?:" + _NAMES + r")\b)"
+    r"|(?:\benv\b[^;&|\n]*\s-u\s*(?:" + _NAMES + r")\b)"
+    # PowerShell is case-insensitive: `$env:X =`, `${env:X} =`, the Env: provider
+    # (`Set-Item Env:X`, `New-Item -Path Env:/X`) and SetEnvironmentVariable.
+    r"|(?i:\$\{?env:(?:" + _NAMES + r")\}?\s*=)"
+    r"|(?i:(?<![\w${])env:[\\/]?(?:" + _NAMES + r")\b)"
+    r"|(?i:SetEnvironmentVariable\s*\(\s*['\"]?(?:" + _NAMES + r")\b)"
+)
+HOME_PREFIX = re.compile(
+    r"^(?:~|\$home|\$\{home\}|\$env:userprofile|%userprofile%|\$env:home)(?=$|[/\\])",
+    re.IGNORECASE,
+)
+
+
+def _witness_roots() -> list[str]:
+    """Normalized spellings of the witness root: as configured and as resolved."""
+    root = approval_witness.root()
+    spellings = [_normalized_path(str(root))]
+    try:
+        # A Windows short (8.3) spelling or a symlink names the same directory.
+        resolved = _normalized_path(str(root.resolve()))
+    except (OSError, ValueError):
+        resolved = spellings[0]
+    if resolved not in spellings:
+        spellings.append(resolved)
+    return spellings
+
+
+def _protected_ancestors() -> set[str]:
+    """Ancestors of the witness root whose replacement would replace the root.
+
+    These are the root's parents strictly below the home directory (by default
+    `~/.claude` and `~/.claude/task-flow`), or only its parent when the root is
+    elsewhere. The home directory itself and everything above it stay ordinary.
+    """
+    root = approval_witness.root()
+    home = Path.home()
+    parents = [p for p in root.parents if p.is_relative_to(home) and p != home]
+    if not root.is_relative_to(home):
+        parents = [root.parent]
+    spellings = set()
+    for parent in parents:
+        spellings.add(_normalized_path(str(parent)))
         try:
-            # A Windows short (8.3) spelling such as RUNNER~1 names the same directory
-            # as the resolved project root; compare the resolved spelling as well.
-            resolved = _normalized_path(str((here / path).resolve()))
+            spellings.add(_normalized_path(str(parent.resolve())))
         except (OSError, ValueError):
-            resolved = absolute
-        if resolved != absolute:
-            candidates.append(resolved)
-        protected |= any(
-            reserved == candidate
-            or reserved.startswith(candidate.rstrip("/") + "/")
-            or candidate.startswith(reserved + "/")
-            for candidate in candidates
-        )
+            pass
+    return spellings
+
+
+def _candidates(path: str, cwd: str | Path | None) -> set[str]:
+    here = Path(cwd) if cwd is not None else Path.cwd()
+    expanded = HOME_PREFIX.sub(lambda _: str(Path.home()).replace("\\", "/"), path)
+    target = here / Path(expanded).expanduser()
+    candidates = {_normalized_path(str(Path(os.path.abspath(target))))}
+    try:
+        candidates.add(_normalized_path(str(target.resolve())))
+    except (OSError, ValueError):
+        pass
+    return candidates
+
+
+def _inside_witness_root(path: str, cwd: str | Path | None) -> bool:
+    if not path:
+        return False
+    try:
+        candidates = _candidates(path, cwd)
+    except (OSError, ValueError):
+        return False
+    return any(
+        candidate == root or candidate.startswith(root.rstrip("/") + "/")
+        for candidate in candidates
+        for root in _witness_roots()
+    )
+
+
+def _replaces_witness_root(path: str, cwd: str | Path | None) -> bool:
+    """Whether a mutating operand is in the root or is one of its near ancestors."""
+    if _inside_witness_root(path, cwd):
+        return True
+    try:
+        return bool(_candidates(path, cwd) & _protected_ancestors())
+    except (OSError, ValueError):
+        return False
+
+
+def witness_write(path: str, cwd: str | Path | None = None) -> str | None:
+    """Protect the witness root and everything in it.
+
+    The root lives outside every repository, so no repository path is its ancestor.
+    A path with an `approval-witnesses` or legacy `.approval-witnesses` component
+    is refused anywhere.
+    """
+    # Any `approval-witnesses` component, so a fake tree cannot be staged elsewhere
+    # with the Write tool and then copied over the root.
+    legacy = bool(
+        {approval_witness.DIRECTORY, "approval-witnesses"}
+        & set(_normalized_path(path).split("/"))
+    )
+    try:
+        inside = _inside_witness_root(path, cwd)
+    except RuntimeError:
+        return NO_HOME
     return (
         "authorization witnesses are written only by the real user-prompt hook"
-        if protected
+        if legacy or inside
         else None
     )
 
@@ -253,8 +340,20 @@ def witness_command(command: str, cwd: str | Path | None = None) -> str | None:
     """Deny supported model-tool issuance and evidence mutations for every role.
 
     Raw shell text checks deliberately do not claim to sandbox arbitrary programs.
-    Read commands and the bare gate consumer remain available.
+    Read commands and the bare gate consumer remain available. A mutating command is
+    refused when its text names the witness storage, when one of its operands resolves
+    into the witness root or onto one of its near ancestors (`~/.claude`,
+    `~/.claude/task-flow`), or when it runs with its working directory there. Operands
+    in a repository never resolve there, so ordinary commands on `.`, `.work` or a
+    glob are not refused.
     """
+    try:
+        return _witness_command(command, cwd)
+    except RuntimeError:
+        return NO_HOME
+
+
+def _witness_command(command: str, cwd: str | Path | None) -> str | None:
     lowered = command.casefold()
     # Normalize ordinary shell argument quoting, including adjacent quoted parts.
     # This covers supported CLI spellings without claiming to parse shell programs.
@@ -273,6 +372,10 @@ def witness_command(command: str, cwd: str | Path | None = None) -> str | None:
         lowered,
     ):
         return "authorization issuance requires the real user-prompt hook"
+    if ROOT_ASSIGNMENT.search(command):
+        # The consumer CLI derives the root from these variables; a model-set value
+        # would point it at a directory the model wrote.
+        return "model tools cannot redirect authorization witness storage"
     mutates = re.search(
         r"\b(?:rm|rmdir|rd|del|erase|mv|move|cp|copy|rename|ren|mkdir|touch|tee|"
         r"remove-item|move-item|copy-item|rename-item|new-item|set-content|add-content|"
@@ -282,20 +385,24 @@ def witness_command(command: str, cwd: str | Path | None = None) -> str | None:
     interpreter = re.search(
         r"(?:^|[;&|\n])\s*(?:python(?:3)?|py|node|perl|ruby)\s", lowered
     )
-    if ".approval-witnesses" in lowered and (mutates or interpreter):
+    if not (mutates or interpreter):
+        return None
+    slashed = cli.replace("\\", "/")
+    if "approval-witnesses" in slashed or any(
+        root in slashed for root in _witness_roots()
+    ):
         return "model tools cannot mutate authorization witness storage"
-    if mutates:
-        words = re.findall(r"[^\s\"';&|<>]+", command)
-        # Retain complete quoted paths as well as tokens inside inline programs.
-        words.extend(a or b for a, b in re.findall(r"\"([^\"]*)\"|'([^']*)'", command))
-        for word in words:
-            # Wildcard directory mutations also replace/delete protected descendants.
-            path = word
-            if "*" in word or "?" in word:
-                prefix = re.split(r"[*?]", word, maxsplit=1)[0].replace("\\", "/")
-                path = prefix.rsplit("/", 1)[0] if "/" in prefix else "."
-            if path and witness_write(path, cwd):
-                return "model tools cannot replace or delete authorization witness ancestors"
+    if cwd is not None and _replaces_witness_root(".", cwd):
+        return "model tools cannot mutate authorization witness storage"
+    words = re.findall(r"[^\s\"';&|<>()]+", command)
+    words.extend(a or b for a, b in re.findall(r"\"([^\"]*)\"|'([^']*)'", command))
+    for word in words:
+        # A glob names its directory; a slash-less glob stays in the cwd checked above.
+        path = re.split(r"[*?\[]", word, maxsplit=1)[0]
+        if path != word:
+            path = path.replace("\\", "/").rpartition("/")[0]
+        if path and _replaces_witness_root(path, cwd):
+            return "model tools cannot replace or delete authorization witness storage"
     return None
 
 

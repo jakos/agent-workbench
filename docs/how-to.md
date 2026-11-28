@@ -37,6 +37,9 @@ checks provider model IDs. It does not spend model tokens. Optional role profile
 live in `.claude/task-flow.models.toml` or `~/.claude/task-flow/models.toml`; start
 with the [commented template](../plugins/task-flow/templates/models.toml).
 
+[What task-flow 0.19.0 unblocked](task-flow-unblocking.md) explains which hook and
+contract refusals were removed, and which human-only gates stay.
+
 ## Start, approve and resume a task
 
 For example, in Claude Code:

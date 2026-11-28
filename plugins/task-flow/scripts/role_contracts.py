@@ -260,6 +260,8 @@ def _check_steps(body: list[str], blocked: bool, reasons: list[str]) -> None:
     for line in steps:
         match = STEP.match(line)
         if not match:
+            if line.startswith((" ", "\t")):
+                continue  # continuation of the previous step
             reasons.append(f"## Steps: not a numbered step line: {line[:60]!r}")
             continue
         numbers.append(int(match.group(1)))
@@ -639,25 +641,48 @@ def parse_checks(text: str, *, round_number: int, commands: list[str]) -> CheckE
             numbered.get(int(number)) != identity
             or identity in failures
             or results.get(identity) not in ("FAIL", "ERROR")
-            or not evidence
-            or len(evidence) > 35
-            or not any(
-                re.search(
-                    r"test_\w+|\w+(?:Error|Exception)\b|\S+:\d+(?::\d+)?:\s*\S|(?:error|fatal|refused|cannot|not found|timed out)[: ]+\S.*",
-                    line,
-                    re.IGNORECASE,
-                )
-                for line in evidence
-            )
-            or any("truncated" in line.lower() for line in evidence)
         ):
             raise ValueError("malformed or insufficient failure evidence")
+        if round_number == 0 and not _parseable_failure(evidence):
+            # A baseline may fail as expected (e.g. the new files do not exist yet on
+            # the base). It stays a pre-existing failure; the raw section is in
+            # checks-0.md, which the reviewer reads.
+            failures[identity] = {UNPARSED_BASELINE}
+            continue
+        if not _parseable_failure(evidence):
+            raise ValueError("malformed or insufficient failure evidence")
         failures[identity] = evidence
+    for identity, value in results.items():
+        if (
+            round_number == 0
+            and value in ("FAIL", "ERROR")
+            and identity not in failures
+        ):
+            failures[identity] = {UNPARSED_BASELINE}
     if set(failures) != {
         key for key, value in results.items() if value in ("FAIL", "ERROR")
     }:
         raise ValueError("every failing command needs bounded failure evidence")
     return CheckEvidence(results, failures)
+
+
+UNPARSED_BASELINE = "unparsed baseline failure"
+
+
+def _parseable_failure(evidence: set[str]) -> bool:
+    return not (
+        not evidence
+        or len(evidence) > 35
+        or not any(
+            re.search(
+                r"test_\w+|\w+(?:Error|Exception)\b|\S+:\d+(?::\d+)?:\s*\S|(?:error|fatal|refused|cannot|not found|timed out)[: ]+\S.*",
+                line,
+                re.IGNORECASE,
+            )
+            for line in evidence
+        )
+        or any("truncated" in line.lower() for line in evidence)
+    )
 
 
 def classify_checks(
@@ -669,7 +694,12 @@ def classify_checks(
         if (
             baseline
             and baseline.results.get(command) in ("FAIL", "ERROR")
-            and evidence <= baseline.failures.get(command, set())
+            and (
+                evidence <= baseline.failures.get(command, set())
+                # A baseline failure without parseable detail cannot be compared
+                # line by line; it stays pre-existing and the reviewer judges it.
+                or baseline.failures.get(command) == {UNPARSED_BASELINE}
+            )
         ):
             preexisting.add(command)
         else:
@@ -782,8 +812,13 @@ def validate_review(
     prior = "\n".join(sections.get("Pre-existing failures", [])).strip()
     if preexisting:
         for command in preexisting:
+            cited = current.failures[command]
+            if baseline is not None and baseline.failures.get(command) == {
+                UNPARSED_BASELINE
+            }:
+                cited = cited | {UNPARSED_BASELINE}
             if " ".join(command) not in prior or not any(
-                item in prior for item in current.failures[command]
+                item in prior for item in cited
             ):
                 reasons.append(
                     "Pre-existing failures must name each command and matching baseline evidence"
@@ -794,7 +829,9 @@ def validate_review(
         reasons.append(
             "Pre-existing failures must be none when no failure matches baseline"
         )
-    must_fix = bool(introduced or failed or blocking or scope.lower() != "none")
+    # `none`, optionally followed by a dash or colon and an explanation, on one line.
+    scope_empty = bool(re.fullmatch(r"none(\s*[—–:-]\s*.*)?", scope, re.IGNORECASE))
+    must_fix = bool(introduced or failed or blocking or not scope_empty)
     if verdict == "APPROVED" and must_fix:
         reasons.append(
             "approval contradicts introduced failures, failed ACs, blocking findings or scope"

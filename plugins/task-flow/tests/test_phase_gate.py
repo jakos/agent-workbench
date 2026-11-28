@@ -86,7 +86,12 @@ class GateFixture(unittest.TestCase):
         self.home = self.root / "home"
         self.home.mkdir()
         environment = patch.dict(
-            os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}
+            os.environ,
+            {
+                "HOME": str(self.home),
+                "USERPROFILE": str(self.home),
+                "TASK_FLOW_WITNESS_DIR": str(self.root / "witnesses"),
+            },
         )
         environment.start()
         self.addCleanup(environment.stop)
@@ -253,7 +258,7 @@ class WitnessStorageTest(GateFixture):
             )
         self.assertFalse(witness.location(self.task, "approve").exists())
         self.assertEqual(
-            list((self.task.parent / witness.DIRECTORY).glob(".witness-*")), []
+            list(witness.location(self.task, "approve").parent.glob(".witness-*")), []
         )
 
     def test_malformed_and_duplicate_storage_refuses(self) -> None:
@@ -323,7 +328,7 @@ class WitnessGateTest(GateFixture):
             self.call("grant", source="user", ceiling=5)
         granted = self.call("grant", source="user", ceiling=4)
         self.assertEqual(granted["authorization"]["channel"], "user-prompt")
-        stored = list((self.task.parent / witness.DIRECTORY).glob("consumed-*"))
+        stored = list(witness.location(self.task, "grant").parent.glob("consumed-*"))
         audit = (self.task / "gates.jsonl").read_text(encoding="utf-8")
         for path in stored:
             self.assertNotIn(json.loads(path.read_bytes())["nonce"], audit)
@@ -527,8 +532,8 @@ class WitnessGateTest(GateFixture):
     def test_relative_witness_mutations_refuse_without_policy(self) -> None:
         self.config.unlink()
         (self.project / ".git").mkdir()
-        reserved = self.project / ".work" / ".approval-witnesses"
-        reserved.mkdir()
+        reserved = witness.location(self.task, "approve").parent
+        reserved.mkdir(parents=True)
         for agent in (None, "task-flow:implementer", "task-flow:reviewer"):
             payload = {"cwd": str(reserved), "agent_type": agent}
             for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
@@ -610,7 +615,7 @@ class WitnessGateTest(GateFixture):
                     self.assertIn("unrecognized arguments: --terminal", result.stderr)
                     self.assertEqual(result.stdout, "")
             self.assertFalse(witness.location(self.task, action).exists())
-        self.assertFalse((self.task.parent / witness.DIRECTORY).exists())
+        self.assertFalse(witness.location(self.task, "approve").parent.exists())
         self.assertEqual(
             ((self.task / "status.md").read_bytes(), audit.read_bytes()), before
         )
@@ -746,7 +751,7 @@ class WitnessGateTest(GateFixture):
             if not accepted:
                 self.assertEqual(audit.read_bytes(), original)
             self.assertEqual(recovery.called, accepted)
-        self.assertFalse((self.task.parent / witness.DIRECTORY).exists())
+        self.assertFalse(witness.location(self.task, "approve").parent.exists())
         self.assertIn(
             "audit recovery",
             gate.hook(
@@ -790,8 +795,39 @@ class PhaseGateTest(GateFixture):
         with patch.dict(os.environ, {"TASK_FLOW_HOST": "codex"}):
             models.bind_implementer_host(self.task, "worker", profiles)
             models.bind_implementer_host(self.task, "worker", profiles)
+            pin = self.task / ".implementer-host.json"
+            original = pin.read_bytes()
+            # Mid-round (the round's implementer has started): still refused.
+            (self.task / "impl-1.progress.jsonl").write_text("{}\n", encoding="utf-8")
             profiles["worker"]["model"] = "changed"
-            with self.assertRaisesRegex(models.ConfigError, "restore the pinned route"):
+            with self.assertRaisesRegex(
+                models.ConfigError, "during an implementer round"
+            ):
+                models.bind_implementer_host(self.task, "worker", profiles)
+            self.assertEqual(pin.read_bytes(), original)
+            # A retry of the round after implement.py exited (metrics written).
+            (self.task / "impl-1.progress.jsonl").unlink()
+            (self.task / "impl-1.json").write_text("{}", encoding="utf-8")
+            with self.assertRaisesRegex(
+                models.ConfigError, "during an implementer round"
+            ):
+                models.bind_implementer_host(self.task, "worker", profiles)
+            (self.task / "impl-1.json").unlink()
+            (self.task / "impl-1.progress.jsonl").write_text("{}\n", encoding="utf-8")
+            # At the round boundary: re-pinned, with the change recorded in History.
+            (self.task / "impl-1.progress.jsonl").unlink()
+            models.bind_implementer_host(self.task, "worker", profiles)
+            self.assertNotEqual(pin.read_bytes(), original)
+            status = (self.task / "status.md").read_text(encoding="utf-8")
+            history = status.split("## History", 1)[1].split("## Log", 1)[0]
+            self.assertEqual(history.count(models.REPIN_EVENT), 1)
+            self.assertIn(models.REPIN_REASON, history)
+            models.bind_implementer_host(self.task, "worker", profiles)
+            status = (self.task / "status.md").read_text(encoding="utf-8")
+            self.assertEqual(status.count(models.REPIN_EVENT), 1)
+            # A plan change is never re-pinned.
+            self.write("plan.md", PLAN.replace("Exercise gates.", "Changed goal."))
+            with self.assertRaisesRegex(models.ConfigError, "plan or host changed"):
                 models.bind_implementer_host(self.task, "worker", profiles)
         with (
             patch.dict(os.environ, {"TASK_FLOW_HOST": "claude"}),
@@ -1376,6 +1412,104 @@ class PhaseGateTest(GateFixture):
             },
         }
         self.assertIsNone(gate.hook(launch, home=self.home))
+
+    def test_status_reads_are_not_mutations(self) -> None:
+        self.start()
+        reads = (
+            "cat .work/t1/status.md 2>&1",
+            "cat .work/t1/status.md 2>/dev/null",
+            "cat .work/t1/status.md >/dev/null",
+            "grep phase .work/t1/status.md > out.txt",
+            "head -n 5 .work/t1/status.md",
+            "tail .work/t1/status.md",
+            "Get-Content .work/t1/status.md 2>$null",
+            "cat .work/a/status.md .work/b/status.md .work/t1/status.md 2>&1",
+            (
+                "uv run --script plugins/task-flow/scripts/phase_gate.py initialize"
+                " --task-dir .work/t1; cat .work/t1/status.md 2>&1"
+            ),
+        )
+        for with_context in (False, True):
+            if with_context:
+                gate.hook({**PROMPT, "cwd": str(self.project)}, home=self.home)
+            for tool in ("Bash", "PowerShell"):
+                for command in reads:
+                    payload = {
+                        "cwd": str(self.project),
+                        "tool_name": tool,
+                        "tool_input": {"command": command},
+                    }
+                    if with_context:
+                        payload["session_id"] = PROMPT["session_id"]
+                    with self.subTest(tool=tool, context=with_context, command=command):
+                        self.assertIsNone(gate.hook(payload, home=self.home))
+        self.assertNotIn(
+            "direct-status-mutation",
+            [entry["action"] for entry in gate.log_entries(self.task)],
+        )
+
+    def test_status_write_forms_stay_refused(self) -> None:
+        self.start()
+        writes = (
+            "echo x > .work/t1/status.md",
+            "echo x >.work/t1/status.md",
+            "echo x >> .work/t1/status.md",
+            "echo x 1> .work/t1/status.md",
+            "echo x >| .work/t1/status.md",
+            'echo x > ".work/t1/status.md"',
+            "cat a 2>&1 > .work/t1/status.md",
+            "$p = '.work/t1/status.md'; 'x' > $p",
+            "echo x | tee .work/t1/status.md",
+            "sed -i s/a/b/ .work/t1/status.md",
+            "perl -pi -e s/a/b/ .work/t1/status.md",
+            "python -c \"open('.work/t1/status.md','w')\"",
+            "python3 -c \"open('.work/t1/status.md','w')\"",
+            "Set-Content -Path .work/t1/status.md -Value x",
+            "Add-Content .work/t1/status.md x",
+            "'x' | Out-File .work/t1/status.md",
+        )
+        gate.hook({**PROMPT, "cwd": str(self.project)}, home=self.home)
+        for tool in ("Bash", "PowerShell"):
+            for command in writes:
+                payload = {
+                    "cwd": str(self.project),
+                    "session_id": PROMPT["session_id"],
+                    "tool_name": tool,
+                    "tool_input": {"command": command},
+                }
+                with self.subTest(tool=tool, command=command):
+                    self.assertIn("direct status", gate.hook(payload, home=self.home))
+                    self.assertEqual(
+                        gate.log_entries(self.task)[-1]["action"],
+                        "direct-status-mutation",
+                    )
+        for tool in ("Bash", "PowerShell"):
+            payload = {
+                "cwd": str(self.project),
+                "tool_name": tool,
+                "tool_input": {"command": "echo x > .work/t1/status.md"},
+            }
+            with self.subTest(tool=tool, context=False):
+                self.assertIsNotNone(gate.hook(payload, home=self.home))
+
+    def test_status_write_classifies_redirect_targets(self) -> None:
+        for command in (
+            "cat a.md > b.txt",
+            "cat status.md 2>&1",
+            "cat status.md *>&1",
+            "Get-Content status.md 2>$NULL",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(gate.status_write(command))
+        for command in (
+            "echo x *> status.md",
+            "cat status.md >",
+            "cat status.md > $(echo out)",
+            "cat status.md > %OUT%",
+            "cat status.md >(cat)",
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(gate.status_write(command))
 
     def test_record_finish_hook_checks_review_before_generation(self) -> None:
         self.start()

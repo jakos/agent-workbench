@@ -272,6 +272,25 @@ class StepsProfilesTest(unittest.TestCase):
             any("1..n in order" in r for r in verdict.reasons), verdict.reasons
         )
 
+    def test_indented_step_continuation_passes(self):
+        text = plan_with(
+            **{
+                "1. Change src/x.py (python).": "1. Change src/x.py (python).\n   Keep the old name as an alias."
+            }
+        )
+        verdict = role_contracts.validate_plan(text)
+        self.assertTrue(verdict.ok, verdict.reasons)
+        text = plan_with(
+            **{
+                "1. Change src/x.py (python).": "1. Change src/x.py (python).\nKeep the old name as an alias."
+            }
+        )
+        verdict = role_contracts.validate_plan(text)
+        self.assertFalse(verdict.ok)
+        self.assertTrue(
+            any("numbered step" in r for r in verdict.reasons), verdict.reasons
+        )
+
     def test_unknown_profile_rejected(self):
         text = plan_with(**{"docs: docs/x.md": "rust: src/lib.rs"})
         verdict = role_contracts.validate_plan(text)
@@ -657,6 +676,21 @@ class ReviewContractTest(unittest.TestCase):
             )
         )
 
+    def test_annotated_none_scope_approves(self) -> None:
+        for scope in (
+            "none — no out-of-scope files",
+            "None - nothing outside the plan",
+            "none: all changes are in planned files",
+            "none",
+        ):
+            with self.subTest(scope=scope):
+                text = VALID_REVIEW.replace("## Scope\nnone", f"## Scope\n{scope}")
+                self.assertTrue(self.verdict(text))
+        for scope in ("src/x.py added", "none\nsrc/y.py changed", "nonessential edits"):
+            with self.subTest(scope=scope):
+                text = VALID_REVIEW.replace("## Scope\nnone", f"## Scope\n{scope}")
+                self.assertFalse(self.verdict(text))
+
     def test_approval_requires_consistent_complete_evidence(self) -> None:
         self.assertTrue(self.verdict(VALID_REVIEW))
         for text in [
@@ -709,6 +743,40 @@ class ReviewContractTest(unittest.TestCase):
                 role_contracts.parse_checks(
                     text, round_number=1, commands=["python test_feature.py"]
                 )
+
+    def test_unparsed_baseline_failure_is_pre_existing(self) -> None:
+        commands = ["python test_feature.py"]
+        for detail in ("", "exit status 1\n"):
+            with self.subTest(detail=detail):
+                baseline = role_contracts.parse_checks(
+                    checks_fixture(0, "FAIL", detail),
+                    round_number=0,
+                    commands=commands,
+                )
+                key = ("python", "test_feature.py")
+                self.assertEqual(
+                    baseline.failures[key], {role_contracts.UNPARSED_BASELINE}
+                )
+                # A later round that passes needs nothing more.
+                self.assertTrue(self.verdict(VALID_REVIEW, self.checks(), baseline))
+                # A later round that still fails lists it as pre-existing.
+                failure = self.checks("FAIL")
+                self.assertEqual(
+                    role_contracts.classify_checks(failure, baseline), ({key}, set())
+                )
+                review = VALID_REVIEW.replace(
+                    "## Pre-existing failures\nnone",
+                    "## Pre-existing failures\npython test_feature.py: "
+                    "unparsed baseline failure in checks-0",
+                )
+                self.assertTrue(self.verdict(review, failure, baseline))
+        # A round after the baseline still needs parseable failure detail.
+        with self.assertRaises(ValueError):
+            role_contracts.parse_checks(
+                checks_fixture(1, "FAIL", "exit status 1\n"),
+                round_number=1,
+                commands=commands,
+            )
 
     def test_checker_rendered_commands_and_malformed_evidence(self) -> None:
         lint = self.checks("FAIL", evidence="src/x.py:2:1: F401 unused import")

@@ -39,11 +39,11 @@ task, and no enforcement is loosened by this page.
 
 ### DE01: Witness guard refuses read-only shell commands
 - Incident: 1
-- Enforced at: `plugins/task-flow/scripts/rules.py:276`, `plugins/task-flow/scripts/rules.py:296`, `plugins/task-flow/scripts/rules.py:214`, `plugins/task-flow/scripts/guard.py:67`, `plugins/task-flow/scripts/phase_gate.py:1199`
-- How it blocks: `witness_command` treats a command as mutating when it contains any `>` (also `2>&1`) or a word such as `sed`, `replace`, `del`, `ren` or `cp`; then every word containing `*` or `?` whose prefix has no `/` resolves to `.`, and `witness_write` protects `.`, `..` and `.work` as ancestors of `.work/.approval-witnesses/`, so a read-only `grep` with a `.*` pattern and a redirect, or a `sed -n` over `*.py`, is refused with "model tools cannot replace or delete authorization witness ancestors"; the same applies to a slash-less glob deletion such as `rm *.tmp` run with the task directory as cwd (it resolves to `.`) and to `rm -rf .work/*` (it resolves to `.work`), which is how scratch files under `.work/` came to be left for the human to delete. A deletion through an explicit path, such as `rm -rf .work/<id>/<dir>/*` from the repository root, resolves to `.work/<id>/<dir>` and is not refused by `witness_command`.
-- Automatic run: partly — the Read, Grep, Glob, Write and Edit tools, plain commands without redirects or globs, and glob deletions written with an explicit directory path get through, but an agent that uses ordinary shell idioms (redirects, slash-less globs) loses turns until it rewrites the command.
-- Remedy: parse the command into segments and count `>` as a mutation only for its target operand; resolve wildcards only in operands of a mutating program; keep refusing any operand that is, contains or is an ancestor of `.work/.approval-witnesses/`; route scratch cleanup through `prune_task.py` instead of shell deletion.
-- Follow-up: hook-command-precision
+- Enforced at: `plugins/task-flow/scripts/rules.py:356`, `plugins/task-flow/scripts/rules.py:315`, `plugins/task-flow/scripts/approval_witness.py:42`, `plugins/task-flow/scripts/phase_gate.py:1489`
+- How it blocks: before 0.19.0 witnesses lived in `.work/.approval-witnesses/`, and `witness_command` refused any command with a `>` (also `2>&1`) or a word such as `sed`, `replace` or `cp` when a word resolved to `.`, `..` or `.work`, the ancestors of that directory; a slash-less glob resolved to `.`. So `git checkout -b task/x`, `git fetch . a:main`, `grep 'a.*b' . 2>&1`, `sed -n 1,5p *.py` and `rm *.tmp` were refused. Since 0.19.0 witnesses live outside the repository in `~/.claude/task-flow/approval-witnesses/<repo-hash>/`, so no repository path is an ancestor and the ancestor rule is gone.
+- Automatic run: yes — fixed in 0.19.0; ordinary commands on `.`, `.work` and globs pass, and the installed plugin needs the 0.19.0 release (see Self-hosting).
+- Remedy: done in 0.19.0. Still refused: issuance from model tools, any mutating command that names the witness storage, a mutating operand inside the root or on `~/.claude` or `~/.claude/task-flow`, mutation with the cwd there, and assigning `TASK_FLOW_WITNESS_DIR`, `HOME` or `USERPROFILE`.
+- Follow-up: none — fixed in 0.19.0 by moving the witnesses out of the repository
 
 ### DE02: Chained epic removal refused as a dangling dependency
 - Incident: 2
@@ -55,7 +55,7 @@ task, and no enforcement is loosened by this page.
 
 ### DE03: Plans that the implementer cannot satisfy, or with worktree-relative paths
 - Incident: 3
-- Enforced at: `plugins/task-flow/agents/planner.md:22`, `plugins/task-flow/scripts/phase_gate.py:844`, `plugins/task-flow/scripts/phase_gate.py:621`, `plugins/task-flow/skills/workflow/SKILL.md:351`
+- Enforced at: `plugins/task-flow/agents/planner.md:22`, `plugins/task-flow/scripts/phase_gate.py:845`, `plugins/task-flow/scripts/phase_gate.py:622`, `plugins/task-flow/skills/workflow/SKILL.md:352`
 - How it blocks: the planner is told only that criteria must be decidable; nothing checks that the implementer can produce the evidence or that cited paths are repository-relative, so a wrong plan reaches implementation; the implementer may only report `BLOCKED:`, which returns to the human; a plan edit changes the plan digest, so the approval found by `authorize` no longer matches and every protected action refuses until a new approval; a blocked or invalid plan makes every gate action refuse.
 - Automatic run: no — getting out needs a human edit of `task.md`, a re-plan and, under a policy that asks for human approval, a fresh `/task-flow:task-approve`.
 - Remedy: validate plan inputs mechanically before approval (no absolute or worktree-relative paths, no `manual:` verification when the task forbids manual criteria, every cited test file present or created by a step); after `BLOCKED:` let the orchestrator append the reason to `task.md` as an audited revision and re-plan, with approval still decided by policy.
@@ -63,7 +63,7 @@ task, and no enforcement is loosened by this page.
 
 ### DE04: Truncation-marker text in a legitimate file refuses external review
 - Incident: 4
-- Enforced at: `plugins/task-flow/scripts/role_run.py:206`, `plugins/task-flow/scripts/role_run.py:381`, `plugins/task-flow/scripts/role_contracts.py:84`, `plugins/task-flow/scripts/implement.py:1041`, `plugins/task-flow/tests/test_implement.py:888`
+- Enforced at: `plugins/task-flow/scripts/role_run.py:206`, `plugins/task-flow/scripts/role_run.py:388`, `plugins/task-flow/scripts/role_contracts.py:84`, `plugins/task-flow/scripts/implement.py:1041`, `plugins/task-flow/tests/test_implement.py:888`
 - How it blocks: `read_required` and the touched-file loop refuse any input that contains text matching `TRUNCATION_MARKERS`; the implementer's own post-edit output produces the `...[N more lines]` form, and a test asserts it literally, so any change that touches that test file (or a document quoting the marker) is refused by the external reviewer before model contact, on every resume.
 - Automatic run: no — the same inputs refuse every time; only a Claude reviewer, or changing the file so the literal disappears, gets past.
 - Remedy: decide completeness by provenance, not by text: check markers only in content the host itself truncated (tool output, model artifacts) and read repository files whole by size limit alone; keep refusing oversized and binary inputs.
@@ -71,23 +71,23 @@ task, and no enforcement is loosened by this page.
 
 ### DE05: Review Scope must be exactly none for approval
 - Incident: 5
-- Enforced at: `plugins/task-flow/scripts/role_contracts.py:771`, `plugins/task-flow/scripts/role_contracts.py:797`, `plugins/task-flow/scripts/phase_gate.py:533`
-- How it blocks: `validate_review` counts any Scope other than exactly `none` as a must-fix item, so an approving review that writes `none — <explanation>` contradicts itself and is refused; the gate re-validates the review on the transition to review-approved, so a reviewer edit that changed Scope forced a revert and a full re-check.
-- Automatic run: partly — the external runner repairs once and the orchestrator can rerun a Claude reviewer, but a reviewer that keeps explaining an empty Scope is refused every time, and the incident needed a manual revert and a full re-check.
-- Remedy: accept `none` followed by a dash and an explanation as "no out-of-scope change"; keep every other Scope text blocking an approval.
-- Follow-up: review-input-contract
+- Enforced at: `plugins/task-flow/scripts/role_contracts.py:833`, `plugins/task-flow/scripts/phase_gate.py:533`
+- How it blocks: before 0.19.0 `validate_review` counted any Scope other than exactly `none` as a must-fix item, so an approving review that wrote `none — <explanation>` contradicted itself and was refused, and the gate re-validates the review on the transition to review-approved. Since 0.19.0 `none` followed by a dash or colon and an explanation, on one line, counts as an empty scope.
+- Automatic run: yes — fixed in 0.19.0; any other Scope text still blocks an approval.
+- Remedy: done in 0.19.0.
+- Follow-up: none — fixed in 0.19.0; every other Scope text still blocks approval
 
 ### DE06: Multi-line plan steps rejected with one reason per line
 - Incident: 6
-- Enforced at: `plugins/task-flow/scripts/role_contracts.py:263`, `plugins/task-flow/scripts/role_contracts.py:310`, `plugins/task-flow/skills/workflow/orchestration.md:303`, `plugins/task-flow/skills/workflow/orchestration.md:296`
-- How it blocks: `_check_steps` refuses every continuation line as "not a numbered step line" (criteria accept indented continuations, steps do not), so a readable multi-line plan collects one reason per line; the external planner gets one automatic repair, but the Claude planner subagent writes `plan.md` directly with no validation loop, so repair needed a manual message.
-- Automatic run: partly — an external planner run repairs once by itself; the Claude planner route has no automatic repair.
-- Remedy: accept indented continuation lines under Steps exactly as under criteria; after a Claude planner run, validate with `role_contracts.py` and give the planner one automatic repair with the reasons, as `role_run.py` does.
+- Enforced at: `plugins/task-flow/scripts/role_contracts.py:252`, `plugins/task-flow/scripts/role_contracts.py:264`, `plugins/task-flow/skills/workflow/orchestration.md:296`
+- How it blocks: before 0.19.0 `_check_steps` refused every continuation line as "not a numbered step line", while criteria already accepted indented continuations. Since 0.19.0 indented continuation lines under Steps are skipped exactly as under criteria; an unindented stray line still fails. The Claude planner route still has no automatic repair loop.
+- Automatic run: partly — indented continuations pass since 0.19.0; other plan errors from the Claude planner still need a manual repair message.
+- Remedy: indented continuations done in 0.19.0; after a Claude planner run, validate with `role_contracts.py` and give the planner one automatic repair with the reasons, as `role_run.py` does.
 - Follow-up: plan-contract-repair
 
 ### DE07: Implementer cannot write its Log line
 - Incident: 7
-- Enforced at: `plugins/task-flow/agents/implementer.md:30`, `plugins/task-flow/scripts/phase_gate.py:1209`, `plugins/task-flow/scripts/phase_gate.py:1347`, `plugins/task-flow/scripts/phase_gate.py:1004`, `plugins/task-flow/scripts/phase_gate.py:979`
+- Enforced at: `plugins/task-flow/agents/implementer.md:30`, `plugins/task-flow/scripts/phase_gate.py:1210`, `plugins/task-flow/scripts/phase_gate.py:1329`, `plugins/task-flow/scripts/phase_gate.py:1005`, `plugins/task-flow/scripts/phase_gate.py:980`
 - How it blocks: the implementer is told to append to `status.md`, but the hook refuses every Edit or Write of a task's `status.md` as a direct status mutation; the orchestrator records the line with `phase_gate.py note`, which calls `authorize` and so works only after approval; the `blocked` transition needs a `BLOCKED:` line in the Log, which only that relay can write.
 - Automatic run: partly — the orchestrator relays the line through `note` after approval; a subagent that follows its instructions literally is refused, and a relay before approval is impossible.
 - Remedy: change the Claude implementer contract to return its Log or `BLOCKED:` line in the final report (as `implement.py` already writes them for external rounds) and let the orchestrator record it through `note`; keep direct writes of `status.md` refused.
@@ -95,15 +95,15 @@ task, and no enforcement is loosened by this page.
 
 ### DE08: Implementer routing pin refuses after a configuration change
 - Incident: 8
-- Enforced at: `plugins/task-flow/scripts/models.py:974`, `plugins/task-flow/scripts/models.py:998`
-- How it blocks: once an attempt is pinned, any change to the routing inputs (configured implementer, thresholds, plan digest) makes `attempt_record` raise, so `models.py roles --task-dir` refuses and the implement phase cannot start; enabling routing on an attempt that has started is refused too; only an authorized restart or epic retry clears it.
-- Automatic run: no — the pin is cleared only by restoring the old inputs or by a retry the user authorizes.
-- Remedy: let the preview report drift without failing, and add a gate-recorded re-pin at a round boundary under policy that never changes the model inside a round; keep refusing silent drift.
+- Enforced at: `plugins/task-flow/scripts/models.py:1009`, `plugins/task-flow/scripts/models.py:1042`, `plugins/task-flow/scripts/models.py:1192`
+- How it blocks: before 0.19.0 any change to the routing inputs or to the pinned implementer profile made `attempt_record` or `bind_implementer_host` refuse with "restore the pinned route", so the implement phase could not start until the old configuration was restored by hand. Since 0.19.0 a change between implementer rounds is re-pinned and recorded in History (`implementer-route-repinned`); a change during a round (its `impl-<n>` progress or metrics exist), a plan change, a host change and removing routing still refuse. After an epic retry the old attempt's round files remain, so those rounds still fail closed.
+- Automatic run: partly — a configuration change between rounds passes since 0.19.0; a change during a round, or after an epic retry for a round the old attempt reached, still needs the old configuration restored.
+- Remedy: round-boundary re-pin done in 0.19.0. Remaining: let the `models.py roles` preview report drift without failing for finished tasks, and archive the progress logs on epic retry so a retried attempt can re-pin at its boundaries.
 - Follow-up: routing-pin-repin
 
 ### DE09: Approval needs a typed human command within five minutes
 - Incident: 9
-- Enforced at: `plugins/task-flow/scripts/approval_witness.py:25`, `plugins/task-flow/scripts/approval_witness.py:131`, `plugins/task-flow/scripts/phase_gate.py:1256`, `plugins/task-flow/scripts/phase_gate.py:878`, `plugins/task-flow/skills/task-approve/SKILL.md:5`, `plugins/task-flow/skills/task-release/SKILL.md:5`
+- Enforced at: `plugins/task-flow/scripts/approval_witness.py:31`, `plugins/task-flow/scripts/approval_witness.py:152`, `plugins/task-flow/scripts/phase_gate.py:1257`, `plugins/task-flow/scripts/phase_gate.py:879`, `plugins/task-flow/skills/task-approve/SKILL.md:5`, `plugins/task-flow/skills/task-release/SKILL.md:5`
 - How it blocks: human approval is evidence issued only by the real prompt hook for the exact text `/task-flow:task-approve <id>`, valid for 300 seconds and single-use; the approve and release skills cannot be invoked by the model; when policy requires human approval, a human away from the machine stops the run.
 - Automatic run: partly — a policy with `plan_approval = auto` or `auto-low-risk` approves without a human; release and extra-round grants always need a human.
 - Remedy: offer a documented self-hosting policy (auto approval for low-risk plans, human for the rest) and let autopilot continue with independent tasks while one waits; keep the witness lifetime, the exact-command rule and human-only release.
@@ -111,7 +111,7 @@ task, and no enforcement is loosened by this page.
 
 ### DE10: Leaked test processes lock the worktree
 - Incident: 10
-- Enforced at: `plugins/task-flow/tests/test_sandbox.py:650`, `plugins/task-flow/tests/test_sandbox.py:1017`, `plugins/task-flow/scripts/prune_task.py:78`, `plugins/task-flow/skills/workflow/orchestration.md:944`
+- Enforced at: `plugins/task-flow/tests/test_sandbox.py:650`, `plugins/task-flow/tests/test_sandbox.py:1017`, `plugins/task-flow/scripts/prune_task.py:78`, `plugins/task-flow/skills/workflow/orchestration.md:952`
 - How it blocks: the sandbox timeout tests start a grandchild that loops forever (writing a heartbeat file) or sleeps for ten minutes; when its parent has already exited, nothing reaps it, so `python.exe` keeps files in the worktree open for days; `git worktree remove` fails and `prune_task.py` leaves `worktree/` to the human question.
 - Automatic run: no — a human has to find and end the processes, then remove the worktree.
 - Remedy: bound every test child (exit when a sentinel file disappears or after a short deadline) and start it in a job object or process group the test kills in cleanup; let finish report the processes holding the worktree instead of failing silently.
@@ -127,7 +127,7 @@ task, and no enforcement is loosened by this page.
 
 ### DE12: The installed plugin is older than the repository
 - Incident: 12
-- Enforced at: `plugins/task-flow/hooks/hooks.json:9`, `plugins/task-flow/skills/workflow/orchestration.md:357`, `plugins/task-flow/scripts/models.py:488`, `plugins/task-flow/scripts/models.py:517`, `plugins/task-flow/scripts/doctor.py:721`
+- Enforced at: `plugins/task-flow/hooks/hooks.json:9`, `plugins/task-flow/skills/workflow/orchestration.md:363`, `plugins/task-flow/scripts/models.py:488`, `plugins/task-flow/scripts/models.py:517`, `plugins/task-flow/scripts/doctor.py:721`
 - How it blocks: hooks, gates and every orchestration script run from `${CLAUDE_PLUGIN_ROOT}`, the installed copy, which rejects unknown configuration keys and tables; a task that adds a key (`[gates] workers`, `[roles.effort]`) and uses it in the repository configuration is refused by the old copy until a release and a plugin update; the doctor only warns.
 - Automatic run: no — the release is human-only and the plugin update is a human action.
 - Remedy: record the minimum plugin version a configuration file needs and refuse with an "update the plugin" message instead of an unknown-key error; never adopt new configuration keys in the same task that introduces them; make release-and-update an explicit epic step.
@@ -143,15 +143,15 @@ task, and no enforcement is loosened by this page.
 
 ### DE14: Read-only shell commands that mention status.md are refused
 - Incident: none
-- Enforced at: `plugins/task-flow/scripts/phase_gate.py:1213`, `plugins/task-flow/scripts/phase_gate.py:1336`, `plugins/task-flow/scripts/phase_gate.py:1347`
-- How it blocks: a shell command counts as a status mutation when it names `status.md` and contains `>` or a word like `python` or `sed`, so `cat <task>/status.md 2>&1` is refused, either as "missing or ambiguous explicit task context" (several tasks named) or as a direct status mutation; the task hook-status-read-false-positive records this and is not yet implemented.
-- Automatic run: partly — the Read tool reads `status.md` without the hook; shell reads with a redirect are refused.
-- Remedy: count a redirect only when its target is a `status.md` path and treat pure readers as reads; keep every write form refused.
-- Follow-up: hook-command-precision
+- Enforced at: `plugins/task-flow/scripts/phase_gate.py:1499`, `plugins/task-flow/scripts/phase_gate.py:1329`
+- How it blocks: before the fix a shell command counted as a status mutation when it named `status.md` and contained any `>` (also `2>&1` or `>/dev/null`) or a writer word, so `cat <task>/status.md 2>&1` was refused; now `status_write` counts only a redirect whose target is a `status.md` path or a non-literal target (a variable, an expression, a missing target), or a writer word (`Set-Content`, `Add-Content`, `Out-File`, `sed`, `perl`, `python`, `python3`, `tee`).
+- Automatic run: yes — fixed in 0.19.0; the Read tool also reads `status.md` without the hook.
+- Remedy: done in 0.19.0. A read combined with a writer word (for example `| python`) is still refused by design.
+- Follow-up: none — fixed in 0.19.0 by hook-status-read-false-positive; every write form of status.md stays refused
 
 ### DE15: Autonomous preset refuses every gated action
 - Incident: none
-- Enforced at: `plugins/task-flow/scripts/policy.py:217`, `plugins/task-flow/scripts/phase_gate.py:805`, `plugins/task-flow/scripts/phase_gate.py:1285`
+- Enforced at: `plugins/task-flow/scripts/policy.py:217`, `plugins/task-flow/scripts/phase_gate.py:806`, `plugins/task-flow/scripts/phase_gate.py:1286`
 - How it blocks: `policy.effective` refuses unless it is told that isolation is active when the preset is `autonomous` or `isolation_required` is set, but `phase_gate.py` always calls it without an isolation argument, so every gate decision and every hooked launch is refused with "missing isolation backend" even when a sandbox backend is configured; found by reading, not observed (no test covers the combination).
 - Automatic run: no — the preset meant for unattended runs cannot pass the gate at all.
 - Remedy: resolve the active isolation backend in `phase_gate.py` from the validated sandbox policy and pass it to `effective`; keep the refusal when no backend is active.
@@ -159,7 +159,7 @@ task, and no enforcement is loosened by this page.
 
 ### DE16: Interrupted gate log needs human recovery in a separate terminal
 - Incident: none
-- Enforced at: `plugins/task-flow/scripts/phase_gate.py:306`, `plugins/task-flow/scripts/phase_gate.py:483`, `plugins/task-flow/scripts/phase_gate.py:1295`, `plugins/task-flow/scripts/phase_gate.py:1091`
+- Enforced at: `plugins/task-flow/scripts/phase_gate.py:307`, `plugins/task-flow/scripts/phase_gate.py:484`, `plugins/task-flow/scripts/phase_gate.py:1296`, `plugins/task-flow/scripts/phase_gate.py:1092`
 - How it blocks: a `gates.jsonl` whose last line was cut (crash, full disk, killed process) refuses every protected action; recovery needs `recover --source user`, which the hook refuses from model tools, and any read or write error of the evidence refuses the protected operation as well.
 - Automatic run: no — only a human in a separate terminal can recover; found by reading, not observed.
 - Remedy: let trusted code tombstone a final fragment that is not valid JSON (it can carry no authority) with policy source, and keep human recovery for anything else.
@@ -167,7 +167,7 @@ task, and no enforcement is loosened by this page.
 
 ### DE17: Round cap is extended only by a human grant
 - Incident: none
-- Enforced at: `plugins/task-flow/scripts/phase_gate.py:862`, `plugins/task-flow/scripts/phase_gate.py:923`
+- Enforced at: `plugins/task-flow/scripts/phase_gate.py:863`, `plugins/task-flow/scripts/phase_gate.py:924`
 - How it blocks: after the last allowed round without APPROVED the run escalates, and only `/task-flow:task-grant` typed by a human raises the ceiling.
 - Automatic run: no — this is an intended stop of every run.
 - Remedy: keep it; an automatic driver should escalate the task and continue with independent work.
@@ -175,7 +175,7 @@ task, and no enforcement is loosened by this page.
 
 ### DE18: Epic retry needs explicit user authorization
 - Incident: none
-- Enforced at: `plugins/task-flow/skills/workflow/SKILL.md:117`, `plugins/task-flow/skills/workflow/orchestration.md:865`, `plugins/task-flow/scripts/models.py:951`
+- Enforced at: `plugins/task-flow/skills/workflow/SKILL.md:117`, `plugins/task-flow/skills/workflow/orchestration.md:873`, `plugins/task-flow/scripts/models.py:955`
 - How it blocks: a failed epic member is reset to round 0 only with `--authorized`, the user's explicit authorization, and `--auto` never grants it; the routing pin treats only such a reset as a new attempt.
 - Automatic run: no — a failed member of an epic waits for the human.
 - Remedy: an explicit, default-off policy key allowing at most one automatic retry per task, recorded in History like the human authorization; never more than the key allows.
@@ -183,10 +183,10 @@ task, and no enforcement is loosened by this page.
 
 ### DE19: Hooks block every tool call when uv is slow
 - Incident: none
-- Enforced at: `plugins/task-flow/hooks/hooks.json:24`, `plugins/task-flow/hooks/hooks.json:25`, `plugins/task-flow/hooks/hooks.json:36`
-- How it blocks: two `uv run --script` hooks run before every Edit, Write and shell call with a 15 second timeout and `onFailure: block`; with a cold uv cache (Python 3.14 to download) or a slow machine they time out and the tool call is blocked, including the shell call that would warm the cache; found by reading, not observed.
+- Enforced at: `plugins/task-flow/hooks/hooks.json:23`, `plugins/task-flow/hooks/hooks.json:25`, `plugins/task-flow/scripts/guard.py:57`
+- How it blocks: a `uv run --script` hook runs before every Edit, Write and shell call with a 15 second timeout and `onFailure: block`; with a cold uv cache (Python 3.14 to download) or a slow machine it times out and the tool call is blocked, including the shell call that would warm the cache; found by reading, not observed. Before 0.19.0 two such processes started per call; since 0.19.0 `phase_gate.py hook` also runs the role rules of `guard.py`, so one process starts.
 - Automatic run: partly — a warm cache passes; a cold one blocks until a human warms it.
-- Remedy: have `task-doctor` warm the cache and report hook latency, and merge the two PreToolUse hooks into one process; keep `onFailure: block`.
+- Remedy: merging the two PreToolUse hooks is done in 0.19.0; have `task-doctor` warm the cache and report hook latency; keep `onFailure: block`.
 - Follow-up: hook-command-precision
 
 ## Self-hosting
@@ -202,15 +202,15 @@ the task worktree (the branch being changed).
 
 | Phase | Governing copy | Evidence |
 | --- | --- | --- |
-| hooks | installed plugin | `plugins/task-flow/hooks/hooks.json:23`, `plugins/task-flow/hooks/hooks.json:35` |
-| plan | installed plugin (agent and runner), root checkout (`.claude/task-flow.md`) | `plugins/task-flow/skills/workflow/orchestration.md:296`, `plugins/task-flow/agents/planner.md:14` |
-| approve | installed plugin (hook and gate), root checkout (policy file) | `plugins/task-flow/scripts/phase_gate.py:1256`, `plugins/task-flow/scripts/phase_gate.py:805` |
-| baseline | installed plugin (runner), task worktree (tests at the base) | `plugins/task-flow/skills/workflow/orchestration.md:348`, `plugins/task-flow/skills/workflow/orchestration.md:357` |
-| implement | installed plugin (agent, guard), root checkout (routing configuration), task worktree (edits) | `plugins/task-flow/skills/workflow/orchestration.md:375`, `plugins/task-flow/skills/workflow/orchestration.md:391`, `plugins/task-flow/tests/test_implement.py:398` |
-| check | installed plugin (`gates.py`), root checkout (`[gates]` configuration), task worktree (the new tests) | `plugins/task-flow/skills/workflow/orchestration.md:427`, `plugins/task-flow/tests/test_models.py:91` |
-| review | installed plugin (agent, runner, contract), root checkout (risk configuration at the base), task worktree (diff) | `plugins/task-flow/skills/workflow/orchestration.md:443`, `plugins/task-flow/skills/workflow/orchestration.md:453`, `plugins/task-flow/scripts/role_run.py:345` |
-| finish | installed plugin (finish gate, prune), task worktree (commit) | `plugins/task-flow/scripts/phase_gate.py:1357`, `plugins/task-flow/skills/workflow/orchestration.md:938`, `plugins/task-flow/skills/workflow/orchestration.md:947` |
-| release | installed plugin (`release.py`), root checkout (release configuration, clean tree) | `plugins/task-flow/skills/workflow/orchestration.md:1010`, `plugins/task-flow/scripts/release.py:613` |
+| hooks | installed plugin | `plugins/task-flow/hooks/hooks.json:23` |
+| plan | installed plugin (agent and runner), root checkout (`.claude/task-flow.md`) | `plugins/task-flow/skills/workflow/orchestration.md:302`, `plugins/task-flow/agents/planner.md:14` |
+| approve | installed plugin (hook and gate), root checkout (policy file) | `plugins/task-flow/scripts/phase_gate.py:1257`, `plugins/task-flow/scripts/phase_gate.py:806` |
+| baseline | installed plugin (runner), task worktree (tests at the base) | `plugins/task-flow/skills/workflow/orchestration.md:354`, `plugins/task-flow/skills/workflow/orchestration.md:363` |
+| implement | installed plugin (agent, guard), root checkout (routing configuration), task worktree (edits) | `plugins/task-flow/skills/workflow/orchestration.md:381`, `plugins/task-flow/skills/workflow/orchestration.md:399`, `plugins/task-flow/tests/test_implement.py:398` |
+| check | installed plugin (`gates.py`), root checkout (`[gates]` configuration), task worktree (the new tests) | `plugins/task-flow/skills/workflow/orchestration.md:435`, `plugins/task-flow/tests/test_models.py:92` |
+| review | installed plugin (agent, runner, contract), root checkout (risk configuration at the base), task worktree (diff) | `plugins/task-flow/skills/workflow/orchestration.md:451`, `plugins/task-flow/skills/workflow/orchestration.md:461`, `plugins/task-flow/scripts/role_run.py:352` |
+| finish | installed plugin (finish gate, prune), task worktree (commit) | `plugins/task-flow/scripts/phase_gate.py:1335`, `plugins/task-flow/skills/workflow/orchestration.md:946`, `plugins/task-flow/skills/workflow/orchestration.md:955` |
+| release | installed plugin (`release.py`), root checkout (release configuration, clean tree) | `plugins/task-flow/skills/workflow/orchestration.md:1018`, `plugins/task-flow/scripts/release.py:613` |
 
 The bootstrap problem: every enforcing piece — hooks, `phase_gate.py`, `rules.py`,
 `role_contracts.py`, the agent definitions and `gates.py` — runs from the installed
@@ -249,10 +249,11 @@ contracts decide whether a round can complete without a human message.
 
 ### hook-command-precision
 
-Make the witness and status-mutation hooks judge operands instead of raw command text
-(DE01, DE14) and make hook start-up reliable (DE19). Must not loosen: every write,
-deletion or replacement of `.work/.approval-witnesses/` or its ancestors, and every
-write form of a task's `status.md`, stays refused; `onFailure: block` stays.
+Make hook start-up reliable (DE19): warm uv's cache from `task-doctor` and report hook
+latency. DE01 and the merged PreToolUse process are done in 0.19.0. Must not loosen:
+every write, deletion or replacement of the witness root
+(`~/.claude/task-flow/approval-witnesses/`) and its near ancestors, and every write
+form of a task's `status.md`, stays refused; `onFailure: block` stays.
 
 ### implementer-log-channel
 

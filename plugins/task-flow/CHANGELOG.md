@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.19.0 - 2026-11-28
+
+### Features
+
+- feat(task-flow): coordinate Claude and Codex hosts (7d827d9)
+
+- feat(task-flow): support Codex workflows (838ab17)
+
+- feat(task-flow): support OpenAI per-token API billing (c081510)
+
+### Fixes
+
+- fix(task-flow): accept baseline failures without parseable detail (bea43b6)
+
+- fix(task-flow): re-pin the implementer route at a round boundary (b680898)
+
+- fix(task-flow): compact the reviewer diff before refusing on size (490e58d)
+
+- fix(task-flow): accept annotated empty scope and indented step continuations (d083a6a)
+
+- fix(task-flow): stop refusing native Claude roles in dual-host projects (e59bee2)
+
+- fix(task-flow): run the role rules inside the single PreToolUse hook (1870279)
+
+- fix(task-flow): move approval witnesses out of the repository (36583fa)
+
+- fix(task-flow): stop the status hook refusing read-only commands (59755c6)
+
+### Other
+
+- test(task-flow): isolate the doctor snapshot from Git maintenance (0c7ef74)
+
+- docs: audit task-flow dead ends and blocking paths (d2d1c32)
+
 ## 0.18.0 - 2026-11-21
 
 ### Features

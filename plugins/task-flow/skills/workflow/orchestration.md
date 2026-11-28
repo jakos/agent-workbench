@@ -77,9 +77,14 @@ It requires a nonempty issuing session; the audit records only the `user-prompt`
 channel and an irreversible reference, never the prompt or reusable nonce.
 Historical `terminal` authorization audit records remain readable with their existing
 meaning; terminal-channel witness files cannot authorize new approvals or grants.
-The entire repository-root `.work/.approval-witnesses/` directory is reserved,
-including temporary and consumed files. Never create, edit, replace or delete it
-through model tools. Main-session and agent guards run before role-specific returns.
+Witnesses live outside the repository, in the witness root
+`~/.claude/task-flow/approval-witnesses/` (or an absolute `$TASK_FLOW_WITNESS_DIR`),
+one directory per repository. The entire witness root is reserved, including
+temporary, lock and consumed files. Never create, edit, replace or delete it, or
+`~/.claude` and `~/.claude/task-flow` above it, through model tools, and never assign
+`TASK_FLOW_WITNESS_DIR`, `HOME` or `USERPROFILE` in a model command. Operands inside a
+repository never resolve there, so ordinary commands on `.`, `.work` or a glob are
+not refused. Main-session and agent guards run before role-specific returns.
 This protects supported tool surfaces for private single-user sessions with hooks
 enabled; it is not a sandbox against arbitrary adversarial code execution.
 
@@ -145,7 +150,7 @@ round-zero task. Record OS/runtime, exact command, observed transition and refus
 evidence for: `/task-flow:task-approve <task-id>` once (approved, user source),
 `/task-flow:task-grant <task-id> 4` (ceiling 4), a bare consumer replay (refused),
 an edit to the plan after prompt issuance but before consumption (refused), and a
-model-side Write to `.work/.approval-witnesses/` (denied). Use a fresh prompt after
+model-side Write to `~/.claude/task-flow/approval-witnesses/` (denied). Use a fresh prompt after
 each intended refusal. Fixture tests do not establish real slash-command hook behavior.
 
 Before **any** finish side effect (including SDLC refresh, record generation,
@@ -201,11 +206,12 @@ Release skips its approval gate only for `policy.py decide release` returning
 
 ## Choosing each role's model
 
-In a dual-host project (with `.codex/task-flow.models.toml`), select external
-producer and implementer profiles and the script checker in each host's model
-configuration. This dispatches through the shared task-operation lock. The Claude
-hook refuses native Task Flow roles in dual-host projects because their lifetime
-is outside that lock. Projects with only Claude configuration keep native roles.
+In a dual-host project (with `.codex/task-flow.models.toml`), the rule is one task,
+one host: each task runs in the host that started its implementation. The pin in
+`<task-dir>/.implementer-host.json` refuses dispatch through a second host while that task is implementing, checking or
+reviewing, so two hosts never drive the same task. Native Claude roles stay available in Claude sessions; external producer and
+implementer profiles and the script checker dispatch through the shared
+task-operation lock when both hosts should be able to pick up any task.
 
 At the start of every phase that runs a subagent, run `models.py roles` once from the
 repository root:
@@ -387,7 +393,9 @@ steps 1-3 again; step 2 reuses an existing worktree or branch and never re-creat
      `uv run --quiet --script "${CLAUDE_PLUGIN_ROOT}/scripts/models.py" roles --project <repo-root> --task-dir <abs .work/<id>>`.
      Use the returned implementer value and routing evidence, never a taskless default
      when routing is active. Preview does not approve or pin; implementation preflight
-     publishes the attempt History event. Reuse the pin on later rounds and resumes.
+     publishes the attempt History event. Reuse the pin on later rounds and resumes;
+     a configuration change between rounds is re-pinned and recorded in History, a
+     change during a round or a plan change refuses.
      Exit 2: show its stderr and end the command without changing `status.md` (a
      precondition, like the uncommitted-changes check, not a stop). Read the
      `implementer` entry of the JSON (as in "Choosing each role's model").

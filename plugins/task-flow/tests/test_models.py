@@ -9,6 +9,7 @@ Run: uv run --script plugins/task-flow/tests/test_models.py
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -331,6 +332,138 @@ declared_paths = 5
             2,
         )
         self.assertEqual(models.attempt_record(self.repo, task, evidence), fresh)
+
+    def routed_task(self, round_number: int = 2) -> Path:
+        from test_role_contracts import VALID_PLAN
+
+        self.project(self.routing())
+        task = self.repo / ".work/t"
+        task.mkdir(parents=True)
+        status = task / "status.md"
+        status.write_text("# Status: t\n- round: 0\n## History\n## Log\n", "utf-8")
+        (task / "plan.md").write_text(VALID_PLAN, encoding="utf-8")
+        evidence = models.resolve_implementer(self.repo, task)["routing"]
+        models.publish_attempt(task, models.attempt_record(self.repo, task, evidence))
+        # Round 1 finished; the next round has not started yet.
+        (task / "impl-1.json").write_text("{}", encoding="utf-8")
+        status.write_text(
+            status.read_text("utf-8").replace("- round: 0", f"- round: {round_number}"),
+            "utf-8",
+        )
+        return task
+
+    def test_routing_config_change_between_rounds_is_repinned(self) -> None:
+        task = self.routed_task()
+        old = json.loads(
+            (task / "status.md")
+            .read_text(encoding="utf-8")
+            .split(models.ROUTING_EVENT, 1)[1]
+            .splitlines()[0]
+        )
+        self.project(self.routing().replace("steps = 2", "steps = 3", 1))
+        evidence = models.resolve_implementer(self.repo, task)["routing"]
+        pin = models.attempt_record(self.repo, task, evidence)
+        self.assertNotEqual(pin["rule_digest"], old["rule_digest"])
+        models.publish_attempt(task, pin)
+        text = (task / "status.md").read_text(encoding="utf-8")
+        history = text.split("## History", 1)[1].split("## Log", 1)[0]
+        self.assertEqual(history.count(models.ROUTING_EVENT), 2)
+        repin = [line for line in history.splitlines() if models.REPIN_EVENT in line]
+        self.assertEqual(len(repin), 1)
+        record = json.loads(repin[0].split(models.REPIN_EVENT, 1)[1])
+        self.assertEqual(record["reason"], models.REPIN_REASON)
+        self.assertEqual(record["from"]["rule_digest"], old["rule_digest"])
+        self.assertEqual(record["to"]["rule_digest"], pin["rule_digest"])
+        # The new pin is now the pin: the same inputs pass unchanged.
+        self.assertEqual(models.attempt_record(self.repo, task, evidence), pin)
+
+    def repin_to(self, task: Path, toml: str, round_number: int) -> dict:
+        """Change the config at the boundary before `round_number` and re-pin."""
+        status = task / "status.md"
+        text = status.read_text(encoding="utf-8")
+        text = re.sub(r"(?m)^- round: \d+$", f"- round: {round_number}", text)
+        status.write_text(text, encoding="utf-8")
+        self.project(toml)
+        evidence = models.resolve_implementer(self.repo, task)["routing"]
+        pin = models.attempt_record(self.repo, task, evidence)
+        models.publish_attempt(task, pin)
+        (task / f"impl-{round_number}.json").write_text("{}", encoding="utf-8")
+        return pin
+
+    def last_pin(self, task: Path) -> dict:
+        text = (task / "status.md").read_text(encoding="utf-8")
+        line = [x for x in text.splitlines() if models.ROUTING_EVENT in x][-1]
+        return json.loads(line.split(models.ROUTING_EVENT, 1)[1])
+
+    def test_routing_config_reverted_is_recorded_again(self) -> None:
+        a = self.routing()
+        b = a.replace("steps = 2", "steps = 3", 1)
+        task = self.routed_task(round_number=1)
+        pin_a = self.last_pin(task)
+        pin_b = self.repin_to(task, b, 2)
+        self.assertEqual(self.last_pin(task), pin_b)
+        pin_back = self.repin_to(task, a, 3)
+        self.assertEqual(pin_back, pin_a)
+        # The return to A is recorded: the last pin is A again, after a second repin.
+        self.assertEqual(self.last_pin(task), pin_a)
+        text = (task / "status.md").read_text(encoding="utf-8")
+        self.assertEqual(text.count(models.REPIN_EVENT), 2)
+        # Round 3 has started on A; switching back to B inside it is refused.
+        self.project(b)
+        with self.assertRaisesRegex(models.ConfigError, "during an implementer round"):
+            models.resolve_implementer(self.repo, task)
+
+    def test_no_readable_round_counts_as_in_progress(self) -> None:
+        task = self.routed_task()
+        status = task / "status.md"
+        status.write_text(
+            status.read_text(encoding="utf-8").replace("- round: 2\n", ""),
+            encoding="utf-8",
+        )
+        self.project(self.routing().replace("steps = 2", "steps = 3", 1))
+        with self.assertRaisesRegex(models.ConfigError, "during an implementer round"):
+            models.resolve_implementer(self.repo, task)
+
+    def test_routing_change_after_epic_retry_fails_closed_on_old_rounds(self) -> None:
+        task = self.routed_task(round_number=1)
+        # The old attempt reached round 1; the retry archives its files and resets.
+        archive = self.repo / ".work/_epics/e/attempts/t/attempt-1"
+        archive.mkdir(parents=True)
+        (archive / "spend.md").write_text("snapshot", encoding="utf-8")
+        (archive / "impl-1.json").write_bytes((task / "impl-1.json").read_bytes())
+        status = task / "status.md"
+        text = status.read_text(encoding="utf-8").replace(
+            "## Log",
+            "- date approved ? round reset to 0 for attempt 1 of epic e "
+            "(authorized by the user; --auto never authorizes)\n## Log",
+        )
+        status.write_text(text.replace("- round: 1", "- round: 0"), encoding="utf-8")
+        evidence = models.resolve_implementer(self.repo, task)["routing"]
+        models.publish_attempt(task, models.attempt_record(self.repo, task, evidence))
+        # New attempt at round 1; impl-1.json is still the old attempt's copy.
+        status.write_text(
+            status.read_text(encoding="utf-8").replace("- round: 0", "- round: 1"),
+            encoding="utf-8",
+        )
+        # A round-1 file left by the old attempt cannot be told apart from a crashed
+        # round 1 of the new attempt, so a config change there fails closed.
+        self.project(self.routing().replace("steps = 2", "steps = 3", 1))
+        with self.assertRaisesRegex(models.ConfigError, "during an implementer round"):
+            models.resolve_implementer(self.repo, task)
+
+    def test_routing_config_change_mid_round_is_refused(self) -> None:
+        task = self.routed_task()
+        (task / "impl-2.progress.jsonl").write_text("{}\n", encoding="utf-8")
+        self.project(self.routing().replace("steps = 2", "steps = 3", 1))
+        with self.assertRaisesRegex(models.ConfigError, "during an implementer round"):
+            models.resolve_implementer(self.repo, task)
+
+    def test_routing_plan_change_is_refused_between_rounds(self) -> None:
+        task = self.routed_task()
+        plan = task / "plan.md"
+        plan.write_text(plan.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(models.ConfigError, "restore the pinned inputs"):
+            models.resolve_implementer(self.repo, task)
 
     def test_project_overrides_user_per_key(self):
         self.user(

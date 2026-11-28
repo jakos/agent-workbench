@@ -7,8 +7,10 @@
 Run: uv run --script plugins/task-flow/tests/test_rules.py
 """
 
+import atexit
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -21,6 +23,12 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 GUARD = SCRIPTS / "guard.py"
 sys.path.insert(0, str(SCRIPTS))
+# Witnesses live outside the repository; point the root at a private temp directory
+# before any rule reads it (guard.py subprocesses inherit it).
+WITNESS_ROOT = Path(tempfile.mkdtemp()) / "witnesses"
+WITNESS_ROOT.mkdir()
+atexit.register(shutil.rmtree, WITNESS_ROOT.parent, True)
+os.environ["TASK_FLOW_WITNESS_DIR"] = str(WITNESS_ROOT)
 import guard
 import rules
 
@@ -139,21 +147,27 @@ class RulesTest(unittest.TestCase):
                     else:
                         self.assertIsNone(rules.check_command(command, role))
 
-    def test_witness_rules_for_every_role_and_normalized_ancestors(self) -> None:
+    def test_witness_rules_for_every_role(self) -> None:
         for role in rules.ROLES:
             for path in (
                 ".work/.approval-witnesses/t1.json",
-                ".work/.approval-witnesses/.lock",
                 r"C:\repo\.WORK.\.approval-witnesses\consumed.json",
                 ".work/child/../.approval-witnesses",
-                ".work",
+                "C:/tmp/fake/.claude/task-flow/approval-witnesses/h/t1-approve.json",
+                str(WITNESS_ROOT),
+                str(WITNESS_ROOT / "0123456789abcdef" / "t1-approve.json"),
+                str(WITNESS_ROOT / "0123456789abcdef" / ".lock-t1"),
             ):
                 with self.subTest(role=role, path=path):
                     self.assertIsNotNone(rules.check_write(path, role, "/repo"))
             for command in (
-                "rm -rf .work",
                 "mv fake .work/.approval-witnesses",
                 "Remove-Item .work/.approval-witnesses -Recurse",
+                f'Remove-Item -Recurse "{WITNESS_ROOT}"',
+                f"echo forged > {WITNESS_ROOT}/0123456789abcdef/t1-approve.json",
+                "rm -rf ~/.claude/task-flow/approval-witnesses",
+                r"Remove-Item -Recurse $HOME\.claude\task-flow\approval-witnesses",
+                "TASK_FLOW_WITNESS_DIR=/tmp/forged python phase_gate.py approve --source user --task-dir .work/t1",
                 "python phase_gate.py hook",
                 'python "phase_gate.py" "hook"',
                 "py 'phase_gate.py' 'hook'",
@@ -172,64 +186,144 @@ class RulesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory) / "repository with spaces"
             (project / ".git").mkdir(parents=True)
-            for command in (
-                f'Remove-Item -Recurse "{project}"',
-                "rm -rf .",
-                "rm -rf .work/*",
-            ):
-                self.assertIsNotNone(rules.witness_command(command, project))
-            self.assertIsNone(rules.witness_command("cat .work/t1/plan.md", project))
-            self.assertIsNone(rules.witness_write("src/a.py", project))
-
-    @unittest.skipUnless(sys.platform == "win32", "8.3 short names exist on Windows")
-    def test_short_name_spelling_of_project_root_is_protected(self) -> None:
-        import ctypes
-
-        with tempfile.TemporaryDirectory() as directory:
-            project = Path(directory) / "repository with spaces"
-            (project / ".git").mkdir(parents=True)
-            buffer = ctypes.create_unicode_buffer(1024)
-            ctypes.windll.kernel32.GetShortPathNameW(str(project), buffer, 1024)
-            for spelling in (str(project), buffer.value or str(project)):
-                with self.subTest(spelling=spelling):
-                    self.assertIsNotNone(
-                        rules.witness_command(
-                            f'Remove-Item -Recurse "{spelling}"', project
-                        )
-                    )
-
-    def test_resolved_witness_descendants_and_siblings(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            project = Path(directory) / "repository with spaces"
-            (project / ".git").mkdir(parents=True)
-            reserved = project / ".work" / ".approval-witnesses"
-            nested = reserved / "nested"
-            nested.mkdir(parents=True)
-            for cwd in (reserved, nested):
-                for path in (
-                    "t1-approve.json",
-                    "./t1-approve.json",
-                    "../consumed.json",
-                ):
-                    if cwd == reserved and path.startswith("../"):
-                        continue
-                    with self.subTest(cwd=cwd, path=path):
-                        self.assertIsNotNone(rules.witness_write(path, cwd))
-                        for role in rules.ROLES:
-                            self.assertIsNotNone(rules.check_write(path, role, cwd))
+            (project / ".work" / "t1").mkdir(parents=True)
+            # Ordinary commands whose operands are `.`, `.work` or a slash-less glob
+            # are no longer refused: no repository path is an ancestor of the root.
+            for cwd in (project, project / ".work" / "t1"):
                 for command in (
-                    "echo forged > t1-approve.json",
-                    "rm t1-approve.json",
-                    "mv replacement t1-approve.json",
-                    "Set-Content t1-approve.json forged",
+                    "git checkout -b task/click-to-move",
+                    "git fetch -q . task/click-to-move:main",
+                    "grep -rn 'a.*b' . 2>&1",
+                    "sed -n 1,5p *.py",
+                    "rm *.tmp",
+                    f"gates.py --worktree {project} --round 1",
+                    "rm -rf .work/t1/scratch",
+                    "cat .work/t1/plan.md",
                 ):
                     with self.subTest(cwd=cwd, command=command):
+                        self.assertIsNone(rules.witness_command(command, cwd))
+            for path in (".", "..", ".work", ".work/t1/notes.md", "src/a.py"):
+                with self.subTest(path=path):
+                    self.assertIsNone(rules.witness_write(path, project))
+
+    @unittest.skipUnless(sys.platform == "win32", "8.3 short names exist on Windows")
+    def test_short_name_spelling_of_witness_root_is_protected(self) -> None:
+        import ctypes
+
+        target = WITNESS_ROOT / "0123456789abcdef"
+        target.mkdir(exist_ok=True)
+        buffer = ctypes.create_unicode_buffer(1024)
+        ctypes.windll.kernel32.GetShortPathNameW(str(target), buffer, 1024)
+        for spelling in (str(target), buffer.value or str(target)):
+            with self.subTest(spelling=spelling):
+                self.assertIsNotNone(
+                    rules.witness_write(str(Path(spelling) / "t1-approve.json"))
+                )
+                self.assertIsNotNone(
+                    rules.witness_command(f'rm -rf "{spelling}"', Path.cwd())
+                )
+
+    def test_default_root_under_home_and_its_near_ancestors(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "home"
+            claude = home / ".claude"
+            (claude / "task-flow" / "approval-witnesses").mkdir(parents=True)
+            environment = {"HOME": str(home), "USERPROFILE": str(home)}
+            with patch.dict(os.environ, environment):
+                os.environ.pop("TASK_FLOW_WITNESS_DIR", None)
+                self.assertEqual(
+                    rules.approval_witness.root(),
+                    claude / "task-flow" / "approval-witnesses",
+                )
+                for command, cwd in (
+                    ("rm -rf ~/.claude/task-flow", home),
+                    (f'mv "{claude}" ~/claude-old', home),
+                    ("cp -r /tmp/fake ~/.claude/task-flow", home),
+                    ("rm -rf .claude", home),
+                    (
+                        "cp forged.json approval-witnesses/h/t1-approve.json",
+                        claude / "task-flow",
+                    ),
+                    ("rm -rf *", claude / "task-flow"),
+                    ("echo forged > t1-approve.json", claude / "task-flow"),
+                ):
+                    with self.subTest(command=command, cwd=cwd):
                         self.assertIsNotNone(rules.witness_command(command, cwd))
-                self.assertIsNone(rules.witness_command("cat t1-approve.json", cwd))
-            self.assertIsNone(rules.witness_write("../ordinary.txt", reserved))
-            self.assertIsNone(
-                rules.witness_write("../.approval-witnesses-other/file.json", reserved)
-            )
+                for command, cwd in (
+                    ("rm -rf ~/scratch", home),
+                    ("rm -rf ~/.claude/projects/old", home),
+                    (
+                        "cat ~/.claude/task-flow/approval-witnesses/h/t1-approve.json",
+                        home,
+                    ),
+                    ("ls ~/.claude/task-flow", home),
+                ):
+                    with self.subTest(command=command, cwd=cwd):
+                        self.assertIsNone(rules.witness_command(command, cwd))
+            # A relative override is ignored: hook and consumer cwd would disagree.
+            with patch.dict(
+                os.environ, {**environment, "TASK_FLOW_WITNESS_DIR": "relative/dir"}
+            ):
+                self.assertEqual(
+                    rules.approval_witness.root(),
+                    claude / "task-flow" / "approval-witnesses",
+                )
+
+    def test_root_variables_are_refused_only_when_assigned(self) -> None:
+        for command in (
+            "TASK_FLOW_WITNESS_DIR=/tmp/forged uv run --script phase_gate.py approve",
+            "HOME=/tmp/h uv run --script phase_gate.py approve --source user",
+            "USERPROFILE=C:/tmp/h uv run --script phase_gate.py approve",
+            "$env:USERPROFILE = 'C:/tmp/h'; uv run --script phase_gate.py approve",
+            "export HOME=/tmp/h",
+            "setx USERPROFILE C:/tmp/h",
+            "env -u HOME python phase_gate.py approve",
+            "Set-Item Env:USERPROFILE C:/tmp/h; uv run --script phase_gate.py approve",
+            "Set-Item -Path Env:/USERPROFILE C:/tmp/h",
+            "${env:USERPROFILE}='C:/tmp/h'; uv run --script phase_gate.py approve",
+            "set USERPROFILE=C:\\tmp\\h",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNotNone(rules.witness_command(command))
+        for command in (
+            "grep -rn TASK_FLOW_WITNESS_DIR plugins/",
+            'git commit -m "fix: read TASK_FLOW_WITNESS_DIR"',
+            "echo $HOME",
+            "echo $env:USERPROFILE",
+            "cargo build --home=x",
+            "echo ${env:USERPROFILE}",
+            'python -c "home = 1; print(home)"',
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(rules.witness_command(command))
+
+    def test_resolved_witness_descendants_and_siblings(self) -> None:
+        reserved = WITNESS_ROOT
+        nested = reserved / "nested"
+        nested.mkdir(exist_ok=True)
+        for cwd in (reserved, nested):
+            for path in (
+                "t1-approve.json",
+                "./t1-approve.json",
+                "../consumed.json",
+            ):
+                if cwd == reserved and path.startswith("../"):
+                    continue
+                with self.subTest(cwd=cwd, path=path):
+                    self.assertIsNotNone(rules.witness_write(path, cwd))
+                    for role in rules.ROLES:
+                        self.assertIsNotNone(rules.check_write(path, role, cwd))
+            for command in (
+                "echo forged > t1-approve.json",
+                "rm t1-approve.json",
+                "mv replacement t1-approve.json",
+                "Set-Content t1-approve.json forged",
+            ):
+                with self.subTest(cwd=cwd, command=command):
+                    self.assertIsNotNone(rules.witness_command(command, cwd))
+            self.assertIsNone(rules.witness_command("cat t1-approve.json", cwd))
+        self.assertIsNone(rules.witness_write("../ordinary.txt", reserved))
+        self.assertIsNone(rules.witness_write("../witnesses-other/file.json", reserved))
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()

@@ -10,15 +10,15 @@ Run: uv run --script plugins/task-flow/tests/test_guard.py
 import json
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
-from test_rules import guard_output
+from test_rules import WITNESS_ROOT, guard_output
 
 GUARD = Path(__file__).resolve().parent.parent / "scripts" / "guard.py"
 READ_ONLY_ROLES = ("planner", "reviewer", "backlog")
 ALL_ROLES = ("planner", "implementer", "checker", "reviewer", "backlog")
+READ_ONLY_ROLES_AGENTS = {f"task-flow:{r}" for r in READ_ONLY_ROLES}
 
 
 def decide(
@@ -86,6 +86,25 @@ GUARD_SMOKE_CASES = (
 )
 PHASE_GATE_SMOKE_CASES = (
     (b"{", 2, "payload unavailable"),
+    # The single PreToolUse process also applies guard.py's role rules.
+    (
+        {
+            "tool_name": "Write",
+            "agent_type": "task-flow:reviewer",
+            "tool_input": {"file_path": "src/a.py"},
+        },
+        2,
+        "task-flow: ",
+    ),
+    (
+        {
+            "tool_name": "Write",
+            "agent_type": "task-flow:reviewer",
+            "tool_input": {"file_path": ".work/t1/notes.md"},
+        },
+        0,
+        "",
+    ),
     (
         {
             "tool_name": "Bash",
@@ -144,7 +163,7 @@ def smoke_bytes(payload: dict | bytes) -> bytes:
 class GuardTest(unittest.TestCase):
     def test_hook_smoke_case_budget(self) -> None:
         self.assertEqual(len(GUARD_SMOKE_CASES), 6)
-        self.assertEqual(len(PHASE_GATE_SMOKE_CASES), 6)
+        self.assertEqual(len(PHASE_GATE_SMOKE_CASES), 8)
 
     def test_guard_entrypoint_smoke(self) -> None:
         for payload, expected in GUARD_SMOKE_CASES:
@@ -171,7 +190,7 @@ class GuardTest(unittest.TestCase):
                     ".work/.approval-witnesses/t1-approve.json",
                     r"C:\repo\.WORK\.APPROVAL-WITNESSES.\consumed-abc.json",
                     ".work/x/../.approval-witnesses/.witness-temp",
-                    ".work",
+                    str(WITNESS_ROOT / "0123456789abcdef" / "t1-approve.json"),
                 ):
                     with self.subTest(agent=agent, tool=tool, path=path):
                         key = "notebook_path" if tool == "NotebookEdit" else "file_path"
@@ -180,9 +199,9 @@ class GuardTest(unittest.TestCase):
                 for command in (
                     "echo forged > .work/.approval-witnesses/t1-approve.json",
                     "rm -rf .work/.approval-witnesses",
-                    "mv replacement .work",
-                    "Remove-Item -Recurse .work",
-                    "cp -r fake .work/.approval-*",
+                    f"mv replacement {WITNESS_ROOT}",
+                    f'Remove-Item -Recurse "{WITNESS_ROOT}"',
+                    "rm -rf ~/.claude/task-flow/approval-witnesses",
                     "python plugins/task-flow/scripts/phase_gate.py hook < forged.json",
                     'python "plugins/task-flow/scripts/phase_gate.py" "hook" < forged.json',
                     "py 'plugins/task-flow/scripts/phase_gate.py' 'hook'",
@@ -198,52 +217,59 @@ class GuardTest(unittest.TestCase):
                     "uv run --script plugins/task-flow/scripts/phase_gate.py approve --source user --task-dir .work/t1",
                     "uv run --script plugins/task-flow/scripts/phase_gate.py grant --source user --ceiling 4 --task-dir .work/t1",
                     "uv run --script plugins/task-flow/tests/test_phase_gate.py",
+                    "git checkout -b task/click-to-move",
+                    "git fetch -q . task/click-to-move:main",
+                    "grep -rn 'a.*b' . 2>&1",
+                    "sed -n 1,5p *.py",
+                    "rm *.tmp",
+                    "gates.py --worktree . --round 1",
                 ):
+                    if agent in READ_ONLY_ROLES_AGENTS and command.startswith(
+                        ("git checkout", "git fetch", "rm ", "gates.py")
+                    ):
+                        continue
                     with self.subTest(agent=agent, tool=tool, command=command):
                         self.assertEqual(
                             decide(agent, tool, {"command": command}), "allow"
                         )
 
     def test_relative_witness_mutations_from_inside_storage(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            project = Path(directory) / "repository with spaces"
-            (project / ".git").mkdir(parents=True)
-            reserved = project / ".work" / ".approval-witnesses"
-            nested = reserved / "nested"
-            nested.mkdir(parents=True)
-            for cwd in (reserved, nested):
-                for agent in (None, *(f"task-flow:{r}" for r in ALL_ROLES)):
-                    for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
-                        key = "notebook_path" if tool == "NotebookEdit" else "file_path"
-                        with self.subTest(cwd=cwd, agent=agent, tool=tool):
+        reserved = WITNESS_ROOT
+        nested = reserved / "nested"
+        nested.mkdir(exist_ok=True)
+        for cwd in (reserved, nested):
+            for agent in (None, *(f"task-flow:{r}" for r in ALL_ROLES)):
+                for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+                    key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+                    with self.subTest(cwd=cwd, agent=agent, tool=tool):
+                        self.assertEqual(
+                            decide(agent, tool, {key: "t1-approve.json"}, cwd),
+                            "deny",
+                        )
+                for tool in ("Bash", "PowerShell"):
+                    for command in (
+                        "echo forged > t1-approve.json",
+                        "rm t1-approve.json",
+                        "mv replacement t1-approve.json",
+                        "Set-Content t1-approve.json forged",
+                        "Remove-Item t1-approve.json",
+                    ):
+                        with self.subTest(
+                            cwd=cwd, agent=agent, tool=tool, command=command
+                        ):
                             self.assertEqual(
-                                decide(agent, tool, {key: "t1-approve.json"}, cwd),
+                                decide(agent, tool, {"command": command}, cwd),
                                 "deny",
                             )
-                    for tool in ("Bash", "PowerShell"):
-                        for command in (
-                            "echo forged > t1-approve.json",
-                            "rm t1-approve.json",
-                            "mv replacement t1-approve.json",
-                            "Set-Content t1-approve.json forged",
-                            "Remove-Item t1-approve.json",
-                        ):
-                            with self.subTest(
-                                cwd=cwd, agent=agent, tool=tool, command=command
-                            ):
-                                self.assertEqual(
-                                    decide(agent, tool, {"command": command}, cwd),
-                                    "deny",
-                                )
-                    self.assertEqual(
-                        decide(agent, "Bash", {"command": "cat t1-approve.json"}, cwd),
-                        "allow",
-                    )
-            for agent in (None, "task-flow:implementer"):
                 self.assertEqual(
-                    decide(agent, "Write", {"file_path": "../ordinary.txt"}, reserved),
+                    decide(agent, "Bash", {"command": "cat t1-approve.json"}, cwd),
                     "allow",
                 )
+        for agent in (None, "task-flow:implementer"):
+            self.assertEqual(
+                decide(agent, "Write", {"file_path": "../ordinary.txt"}, reserved),
+                "allow",
+            )
 
     def check(self, roles, commands, expected, tool="Bash"):
         for role in roles:
@@ -409,6 +435,32 @@ class WorkflowHookTest(GateFixture):
                         )
                     )
 
+    def test_native_roles_are_not_refused_in_a_dual_host_project(self) -> None:
+        codex = self.project / ".codex" / "task-flow.models.toml"
+        codex.parent.mkdir()
+        codex.write_text("[roles]\nimplementer = 'codex-impl'\n", encoding="utf-8")
+        payload = {
+            **MAIN_LAUNCH,
+            "cwd": str(self.project),
+            "tool_input": {
+                "subagent_type": "task-flow:implementer",
+                "prompt": f"Task directory: {self.task}\n",
+            },
+        }
+        with_codex = gate.hook(payload, home=self.home) or ""
+        self.assertNotIn("dual-host", with_codex)
+        codex.unlink()
+        # The outcome is the same as without Codex configuration.
+        self.assertEqual(gate.hook(payload, home=self.home) or "", with_codex)
+        for role in ("planner", "reviewer", "backlog"):
+            with self.subTest(role=role):
+                codex.write_text("", encoding="utf-8")
+                launch = {
+                    **payload,
+                    "tool_input": {"subagent_type": f"task-flow:{role}", "prompt": ""},
+                }
+                self.assertIsNone(gate.hook(launch, home=self.home))
+
     def test_main_session_launch_uses_a_blocking_hook(self) -> None:
         config = json.loads(
             (GUARD.parent.parent / "hooks" / "hooks.json").read_text(encoding="utf-8")
@@ -425,6 +477,10 @@ class WorkflowHookTest(GateFixture):
                     self.assertEqual(hook.get("onFailure"), "block")
         for entry in config["hooks"]["PreToolUse"]:
             self.assertIn("NotebookEdit", entry["matcher"])
+        # One PreToolUse process: phase_gate.py hook also runs guard.role_denial.
+        handlers = [h for e in config["hooks"]["PreToolUse"] for h in e["hooks"]]
+        self.assertEqual(len(handlers), 1)
+        self.assertIn("phase_gate.py", " ".join(handlers[0]["args"]))
         payload = {
             **MAIN_LAUNCH,
             "cwd": str(self.project),

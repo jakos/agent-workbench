@@ -256,7 +256,7 @@ class DocumentationTest(unittest.TestCase):
         for required in (
             "Three-platform Claude authorization smoke check",
             "Windows, macOS and Linux",
-            ".work/.approval-witnesses/",
+            "~/.claude/task-flow/approval-witnesses/",
             "status replacement",
             "consumed nonce",
             "user-prompt",
