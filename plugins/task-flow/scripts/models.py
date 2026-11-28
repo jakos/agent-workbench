@@ -946,6 +946,10 @@ def measure_plan(text: str) -> dict[str, int]:
 
 
 ROUTING_EVENT = "implementer-routing "
+# Recorded in History when a changed route is re-pinned between implementer rounds.
+REPIN_EVENT = "implementer-route-repinned "
+REPIN_REASON = "config changed; re-pinned at round boundary"
+REPIN_FIELDS = ("selected_profile", "profile_digest", "rule_digest", "band")
 
 
 def read_status(task_dir: Path) -> str:
@@ -994,9 +998,20 @@ def attempt_record(
     if pin is not None:
         expected = dict(evidence or {}, state="pinned", attempt=retry or "initial")
         if pin != expected:
-            raise ConfigError(
-                "implementer routing plan/configuration changed; restore the pinned inputs or start an authorized restart/retry"
-            )
+            if evidence is None or pin.get("plan_digest") != expected["plan_digest"]:
+                # Removing routing must not hand a pinned attempt to Claude, and a
+                # plan change is decided by approval, never by a re-pin.
+                raise ConfigError(
+                    "implementer routing plan/configuration changed; restore the pinned inputs or start an authorized restart/retry"
+                )
+            if round_in_progress(task_dir, text):
+                raise ConfigError(
+                    "implementer routing configuration changed during an implementer "
+                    "round; restore the pinned inputs until the round ends"
+                )
+            # Between rounds: the next round runs on the new route. publish_attempt
+            # records the change in History before the round starts.
+            return expected
         return pin
     if evidence is None:
         return None
@@ -1024,24 +1039,91 @@ def attempt_record(
     return dict(evidence, state="pinned", attempt=retry or "initial")
 
 
+def round_in_progress(task_dir: Path, text: str) -> bool:
+    """Whether the current round's implementer has started (fails closed).
+
+    A round has started once implement.py wrote its progress log or its metrics. A
+    status without a readable round counts as started. After an epic retry the old
+    attempt's round files stay in the task directory, so those rounds count as
+    started too: a crashed round of the new attempt cannot be told apart from them.
+    """
+    match = re.search(r"^- round: (\d+)$", text, re.MULTILINE)
+    if not match:
+        return True
+    return any(
+        (task_dir / name).is_file()
+        for name in (f"impl-{match[1]}.json", f"impl-{match[1]}.progress.jsonl")
+    )
+
+
+def repin_entry(
+    text: str, old: dict, new: dict, fields: tuple[str, ...] = REPIN_FIELDS
+) -> str:
+    """The History line recording a route re-pinned at a round boundary."""
+    match = re.search(r"^- round: (\d+)$", text, re.MULTILINE)
+    record = {
+        "reason": REPIN_REASON,
+        "round": int(match[1]) if match else None,
+        "from": {k: old.get(k) for k in fields},
+        "to": {k: new.get(k) for k in fields},
+    }
+    return "- " + REPIN_EVENT + json.dumps(record, sort_keys=True, ensure_ascii=False)
+
+
+def append_history(task_dir: Path, entries: list[str]) -> None:
+    path = task_dir / "status.md"
+    text = read_status(task_dir)
+    if "## History" not in text:
+        raise ConfigError("status.md: missing History")
+    before, sep, after = text.partition("## Log")
+    updated = (
+        before.rstrip()
+        + "\n"
+        + "".join(entry + "\n" for entry in entries)
+        + (sep + after if sep else "")
+    )
+    temporary = path.with_suffix(".routing.tmp")
+    temporary.write_text(updated, encoding="utf-8", newline="\n")
+    temporary.replace(path)
+
+
 def publish_attempt(task_dir: Path, evidence: dict | None) -> None:
-    """Publish once in History after all implementation preflight succeeds."""
+    """Publish once in History after all implementation preflight succeeds.
+
+    When an earlier pin of the same attempt differs (a re-pin at a round boundary,
+    accepted by attempt_record), a re-pin line naming the old and new route comes
+    first.
+    """
     if evidence is None:
         return
-    path = task_dir / "status.md"
     text = read_status(task_dir)
     entry = (
         "- " + ROUTING_EVENT + json.dumps(evidence, sort_keys=True, ensure_ascii=False)
     )
-    if entry in text.splitlines():
-        return
     if "## History" not in text:
         raise ConfigError("status.md: missing History")
-    before, sep, after = text.partition("## Log")
-    updated = before.rstrip() + "\n" + entry + "\n" + (sep + after if sep else "")
-    temporary = path.with_suffix(".routing.tmp")
-    temporary.write_text(updated, encoding="utf-8", newline="\n")
-    temporary.replace(path)
+    history = text.split("## History", 1)[-1].split("## Log", 1)[0]
+    previous = None
+    for line in history.splitlines():
+        if ROUTING_EVENT in line:
+            try:
+                previous = json.loads(line.split(ROUTING_EVENT, 1)[1])
+            except ValueError as exc:
+                raise ConfigError(
+                    "status.md: malformed implementer routing History event"
+                ) from exc
+    # Only the last pin counts: after A -> B, a return to A is a new re-pin that
+    # must be recorded, even though A's line appears earlier in History.
+    if previous == evidence:
+        return
+    entries = [entry]
+    if (
+        isinstance(previous, dict)
+        and previous.get("attempt") == evidence.get("attempt")
+        and previous != evidence
+    ):
+        entries.insert(0, repin_entry(text, previous, evidence))
+    append_history(task_dir, entries)
 
 
 def check_implementer_host(task_dir: Path) -> None:
@@ -1096,10 +1178,26 @@ def bind_implementer_host(task_dir: Path, profile: str, profiles: dict) -> None:
     if pin.is_file():
         previous = json.loads(pin.read_bytes())
         if previous["attempt"] == binding["attempt"]:
-            if previous != binding:
+            if previous == binding:
+                return
+            if (
+                previous["plan"] != binding["plan"]
+                or previous["host"] != binding["host"]
+            ):
                 raise ConfigError(
-                    "implementer profile changed; restore the pinned route"
+                    "implementer plan or host changed; restore the pinned route"
                 )
+            if round_in_progress(task_dir, text):
+                raise ConfigError(
+                    "implementer profile changed during an implementer round; "
+                    "restore the pinned route until the round ends"
+                )
+            # Between rounds only the profile changed: re-pin for the next round.
+            append_history(
+                task_dir,
+                [repin_entry(text, previous, binding, ("profile", "profiles"))],
+            )
+            phase_gate.publish(pin, json.dumps(binding, sort_keys=True) + "\n")
             return
     current_metrics = task_dir / f"impl-{state['round']}.json"
     if current_metrics.is_file() and not pin.is_file():

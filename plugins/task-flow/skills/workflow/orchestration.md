@@ -393,7 +393,9 @@ steps 1-3 again; step 2 reuses an existing worktree or branch and never re-creat
      `uv run --quiet --script "${CLAUDE_PLUGIN_ROOT}/scripts/models.py" roles --project <repo-root> --task-dir <abs .work/<id>>`.
      Use the returned implementer value and routing evidence, never a taskless default
      when routing is active. Preview does not approve or pin; implementation preflight
-     publishes the attempt History event. Reuse the pin on later rounds and resumes.
+     publishes the attempt History event. Reuse the pin on later rounds and resumes;
+     a configuration change between rounds is re-pinned and recorded in History, a
+     change during a round or a plan change refuses.
      Exit 2: show its stderr and end the command without changing `status.md` (a
      precondition, like the uncommitted-changes check, not a stop). Read the
      `implementer` entry of the JSON (as in "Choosing each role's model").

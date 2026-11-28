@@ -795,8 +795,39 @@ class PhaseGateTest(GateFixture):
         with patch.dict(os.environ, {"TASK_FLOW_HOST": "codex"}):
             models.bind_implementer_host(self.task, "worker", profiles)
             models.bind_implementer_host(self.task, "worker", profiles)
+            pin = self.task / ".implementer-host.json"
+            original = pin.read_bytes()
+            # Mid-round (the round's implementer has started): still refused.
+            (self.task / "impl-1.progress.jsonl").write_text("{}\n", encoding="utf-8")
             profiles["worker"]["model"] = "changed"
-            with self.assertRaisesRegex(models.ConfigError, "restore the pinned route"):
+            with self.assertRaisesRegex(
+                models.ConfigError, "during an implementer round"
+            ):
+                models.bind_implementer_host(self.task, "worker", profiles)
+            self.assertEqual(pin.read_bytes(), original)
+            # A retry of the round after implement.py exited (metrics written).
+            (self.task / "impl-1.progress.jsonl").unlink()
+            (self.task / "impl-1.json").write_text("{}", encoding="utf-8")
+            with self.assertRaisesRegex(
+                models.ConfigError, "during an implementer round"
+            ):
+                models.bind_implementer_host(self.task, "worker", profiles)
+            (self.task / "impl-1.json").unlink()
+            (self.task / "impl-1.progress.jsonl").write_text("{}\n", encoding="utf-8")
+            # At the round boundary: re-pinned, with the change recorded in History.
+            (self.task / "impl-1.progress.jsonl").unlink()
+            models.bind_implementer_host(self.task, "worker", profiles)
+            self.assertNotEqual(pin.read_bytes(), original)
+            status = (self.task / "status.md").read_text(encoding="utf-8")
+            history = status.split("## History", 1)[1].split("## Log", 1)[0]
+            self.assertEqual(history.count(models.REPIN_EVENT), 1)
+            self.assertIn(models.REPIN_REASON, history)
+            models.bind_implementer_host(self.task, "worker", profiles)
+            status = (self.task / "status.md").read_text(encoding="utf-8")
+            self.assertEqual(status.count(models.REPIN_EVENT), 1)
+            # A plan change is never re-pinned.
+            self.write("plan.md", PLAN.replace("Exercise gates.", "Changed goal."))
+            with self.assertRaisesRegex(models.ConfigError, "plan or host changed"):
                 models.bind_implementer_host(self.task, "worker", profiles)
         with (
             patch.dict(os.environ, {"TASK_FLOW_HOST": "claude"}),

@@ -409,7 +409,12 @@ Execution still requires the ordinary approved plan. After preflight `implement.
 publishes one `implementer-routing/1` JSON History event for the attempt and copies it
 under `routing` in every impl JSON. It includes inputs, thresholds, band, starting
 profile, plan/rule digests and attempt identity; actual profile/model/fallback remain
-separate. Resume reuses the pin; incompatible drift refuses before model contact.
+separate. Resume reuses the pin. A configuration change between implementer rounds
+re-pins: `implement.py` records an `implementer-route-repinned` History line with the
+old and new route and the reason, then the new pin, before the next round starts. A
+change during a round (its `impl-<n>` progress or metrics exist) and any plan change
+still refuse before model contact. The host pin in `.implementer-host.json` follows
+the same rule.
 Existing authorized epic retry History and archived spend identify a fresh attempt;
 old selection events remain. Never escalate a model on failure or enable routing on
 an already-started unpinned attempt without an explicit restart/retry.
