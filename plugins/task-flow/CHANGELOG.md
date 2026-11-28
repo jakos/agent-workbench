@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.20.0 - 2026-11-28
+
+### Breaking changes
+
+- chore(task-flow)!: remove metrics, PR review and SDLC status; freeze sandbox and publication (a33d26b)
+
+### Features
+
+- feat(task-flow): plans state their known limits; reviewers judge against them (a0e3436)
+
+- feat(task-flow): bounded automatic recovery under policy keys (3bbbd05)
+
+- feat(task-flow): park human decisions in a decision inbox (de167f0)
+
+### Fixes
+
+- fix(task-flow): the implementer reports its Log line, it does not write it (7a22509)
+
+### Removed
+
+- `scripts/metrics.py` and the `[metrics]` policy table; a policy file that still has
+  the table is refused with a hint to delete it.
+- `scripts/pr_review.py`, `scripts/pr_review_anthropic.py`, the `bench/` harness,
+  `.github/workflows/pr-review.yml`, `.claude/task-flow.pr-review.toml` and `REVIEW.md`.
+- `scripts/sdlc_status.py` and the optional SDLC status refresh step of
+  `/task-flow:task-finish`.
+- The shell-text matching of `status.md` writes and script invocations in the
+  `phase_gate.py` hook; a hand-edited status header is now detected at the next
+  transition.
+- Frozen, not removed: `scripts/sandbox.py` and `scripts/publish_task.py` take fixes
+  only.
+
+### Other
+
+- refactor(task-flow): enforce status at transitions, not on shell text (6b80565)
+
+- docs: describe task-flow 0.20.0, carry on, record, ask later (86fa9bf)
+
+- docs(task-flow): make enforcement changes outside task-flow (956e506)
+
 ## 0.19.0 - 2026-11-28
 
 ### Features
