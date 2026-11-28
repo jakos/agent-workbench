@@ -272,6 +272,25 @@ class StepsProfilesTest(unittest.TestCase):
             any("1..n in order" in r for r in verdict.reasons), verdict.reasons
         )
 
+    def test_indented_step_continuation_passes(self):
+        text = plan_with(
+            **{
+                "1. Change src/x.py (python).": "1. Change src/x.py (python).\n   Keep the old name as an alias."
+            }
+        )
+        verdict = role_contracts.validate_plan(text)
+        self.assertTrue(verdict.ok, verdict.reasons)
+        text = plan_with(
+            **{
+                "1. Change src/x.py (python).": "1. Change src/x.py (python).\nKeep the old name as an alias."
+            }
+        )
+        verdict = role_contracts.validate_plan(text)
+        self.assertFalse(verdict.ok)
+        self.assertTrue(
+            any("numbered step" in r for r in verdict.reasons), verdict.reasons
+        )
+
     def test_unknown_profile_rejected(self):
         text = plan_with(**{"docs: docs/x.md": "rust: src/lib.rs"})
         verdict = role_contracts.validate_plan(text)
@@ -656,6 +675,21 @@ class ReviewContractTest(unittest.TestCase):
                 )
             )
         )
+
+    def test_annotated_none_scope_approves(self) -> None:
+        for scope in (
+            "none — no out-of-scope files",
+            "None - nothing outside the plan",
+            "none: all changes are in planned files",
+            "none",
+        ):
+            with self.subTest(scope=scope):
+                text = VALID_REVIEW.replace("## Scope\nnone", f"## Scope\n{scope}")
+                self.assertTrue(self.verdict(text))
+        for scope in ("src/x.py added", "none\nsrc/y.py changed", "nonessential edits"):
+            with self.subTest(scope=scope):
+                text = VALID_REVIEW.replace("## Scope\nnone", f"## Scope\n{scope}")
+                self.assertFalse(self.verdict(text))
 
     def test_approval_requires_consistent_complete_evidence(self) -> None:
         self.assertTrue(self.verdict(VALID_REVIEW))

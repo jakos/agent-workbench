@@ -260,6 +260,8 @@ def _check_steps(body: list[str], blocked: bool, reasons: list[str]) -> None:
     for line in steps:
         match = STEP.match(line)
         if not match:
+            if line.startswith((" ", "\t")):
+                continue  # continuation of the previous step
             reasons.append(f"## Steps: not a numbered step line: {line[:60]!r}")
             continue
         numbers.append(int(match.group(1)))
@@ -794,7 +796,9 @@ def validate_review(
         reasons.append(
             "Pre-existing failures must be none when no failure matches baseline"
         )
-    must_fix = bool(introduced or failed or blocking or scope.lower() != "none")
+    # `none`, optionally followed by a dash or colon and an explanation, on one line.
+    scope_empty = bool(re.fullmatch(r"none(\s*[—–:-]\s*.*)?", scope, re.IGNORECASE))
+    must_fix = bool(introduced or failed or blocking or not scope_empty)
     if verdict == "APPROVED" and must_fix:
         reasons.append(
             "approval contradicts introduced failures, failed ACs, blocking findings or scope"
