@@ -299,9 +299,9 @@ class NextTest(RunFixture):
         self.run_md([("a", "-", "10", "done"), ("b", "a", "10", "done")])
         self.assertEqual(self.out("next"), "done")
 
-    def test_next_semi_waits_on_failure(self):
+    def test_next_semi_parks_failure_and_runs_independent_work(self):
         self.run_md([("a", "-", "10", "escalated"), ("b", "-", "0", "approved")])
-        self.assertEqual(self.out("next"), "wait a: escalated")
+        self.assertEqual(self.out("next"), "run b")
 
     def test_next_semi_continue_past(self):
         self.run_md(
@@ -324,9 +324,7 @@ class NextTest(RunFixture):
         self.run_md(rows, mode="full")
         self.assertEqual(self.out("next"), "run d")
         self.run_md(rows[:3] + [("d", "-", "10", "done")], mode="full")
-        self.assertEqual(
-            self.out("next"), "stop: cannot finish: b, c depend on failed a"
-        )
+        self.assertEqual(self.out("next"), "wait-inbox: 1 items")
 
     def test_breaker_wrong_direction(self):
         self.run_md(
@@ -341,7 +339,7 @@ class NextTest(RunFixture):
             self.out("next"), "stop: wrong direction: a, b failed in a row"
         )
 
-    def test_breaker_cannot_finish(self):
+    def test_nothing_runnable_waits_on_inbox(self):
         self.run_md(
             [
                 ("a", "-", "10", "done"),
@@ -350,7 +348,7 @@ class NextTest(RunFixture):
             ],
             mode="full",
         )
-        self.assertEqual(self.out("next"), "stop: cannot finish: c depend on failed b")
+        self.assertEqual(self.out("next"), "wait-inbox: 1 items")
 
     def test_breaker_burn_rate(self):
         self.run_md([("a", "-", str(2 * MAX + 1), "done"), ("b", "-", "0", "approved")])
@@ -389,11 +387,89 @@ class NextTest(RunFixture):
             ("b", "boot, a", "0", "approved"),
         ]
         self.run_md(rows, mode="full", bootstrap="boot")
-        self.assertEqual(
-            self.out("next"), "stop: cannot finish: a, b depend on failed boot"
-        )
+        self.assertEqual(self.out("next"), "wait-inbox: 1 items")
         self.run_md(rows, mode="semi", bootstrap="boot")
-        self.assertEqual(self.out("next"), "wait boot: escalated")
+        self.assertEqual(self.out("next"), "wait-inbox: 1 items")
+
+
+class InboxParkingTest(RunFixture):
+    """A failed task parks with an inbox item; independent work carries on."""
+
+    def inbox(self, *args):
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS / "inbox.py"),
+                "--root",
+                str(self.root),
+                *args,
+            ],
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.decode("utf-8").strip()
+
+    def park(self, task_id, phase="blocked"):
+        self.task(task_id, phase, plan())
+        self.inbox(
+            "add",
+            "--task",
+            task_id,
+            "--kind",
+            "blocked" if phase == "blocked" else "grant",
+            "--why",
+            "the plan names a module that does not exist",
+            "--command",
+            f"/task-flow:task-plan {task_id}",
+            "--evidence",
+            f".work/{task_id}/status.md",
+        )
+
+    def test_blocked_with_independent_task_runs_it(self):
+        self.run_md([("a", "-", "10", "blocked"), ("b", "-", "0", "approved")])
+        self.park("a")
+        self.assertEqual(self.out("next"), "run b")
+
+    def test_blocked_with_dependent_task_waits_on_inbox(self):
+        self.run_md([("a", "-", "10", "blocked"), ("b", "a", "0", "approved")])
+        self.park("a")
+        self.assertEqual(self.out("next"), "wait-inbox: 1 items")
+
+    def test_two_failures_in_a_row_still_stop(self):
+        self.run_md(
+            [
+                ("a", "-", "10", "blocked"),
+                ("b", "-", "10", "escalated"),
+                ("c", "-", "0", "approved"),
+            ]
+        )
+        self.park("a")
+        self.park("b", "escalated")
+        self.assertEqual(
+            self.out("next"), "stop: wrong direction: a, b failed in a row"
+        )
+
+    def test_count_ignores_items_of_other_tasks(self):
+        self.run_md([("a", "-", "10", "escalated"), ("b", "a", "0", "approved")])
+        self.park("elsewhere")
+        self.assertEqual(self.out("next"), "wait-inbox: 1 items")
+
+    def test_demo_parks_blocked_task_and_finishes_independent_one(self):
+        rows = [("a", "-", "0", "approved"), ("b", "-", "0", "approved")]
+        self.run_md(rows, mode="semi")
+        self.assertEqual(self.out("next"), "run a")
+        # a's implementer reports BLOCKED: the orchestrator parks it in the inbox.
+        self.run_md([("a", "-", "900", "blocked"), rows[1]], mode="semi")
+        self.park("a")
+        self.assertEqual(self.out("next"), "run b")
+        self.run_md(
+            [("a", "-", "900", "blocked"), ("b", "-", "900", "done")], mode="semi"
+        )
+        self.assertEqual(self.out("next"), "wait-inbox: 1 items")
+        listing = self.inbox("list")
+        self.assertIn("1. a — blocked", listing)
+        self.assertIn("type: /task-flow:task-plan a", listing)
 
 
 class ExternalTest(RunFixture):
@@ -1068,20 +1144,18 @@ class StackedRunTest(RunFixture):
             ("d", "c", "0", "approved"),
         ]
         self.run_md(rows, mode="full", source="tasks")
-        self.assertEqual(
-            self.out("next"), "stop: cannot finish: c, d depend on failed b"
-        )
+        self.assertEqual(self.out("next"), "wait-inbox: 1 items")
 
-    def test_next_semi_waits_then_cannot_finish(self):
+    def test_next_semi_parks_then_waits_on_inbox(self):
         rows = [
             ("a", "-", "10", "done"),
             ("b", "a", "10", "escalated"),
             ("c", "b", "0", "approved"),
         ]
         self.run_md(rows, mode="semi", source="tasks")
-        self.assertEqual(self.out("next"), "wait b: escalated")
+        self.assertEqual(self.out("next"), "wait-inbox: 1 items")
         self.run_md(rows, mode="semi", source="tasks", cont="b")
-        self.assertEqual(self.out("next"), "stop: cannot finish: c depend on failed b")
+        self.assertEqual(self.out("next"), "wait-inbox: 1 items")
 
 
 class EpicSourceTest(RunFixture):
@@ -1211,7 +1285,7 @@ class EpicSourceTest(RunFixture):
             ],
             mode="full",
         )
-        self.assertEqual(self.out("next"), "stop: cannot finish: c depend on failed a")
+        self.assertEqual(self.out("next"), "wait-inbox: 1 items")
 
     def test_base_roots_use_epic_base_children_use_parent(self):
         self.make_epic(

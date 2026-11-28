@@ -18,11 +18,12 @@
      records, so a clean runner matches a local run. [gates] workers = 4 in the project
      models file bounds independent commands; reports retain input order. Dependent
      commands require workers = 1 (the serial default). Full shared-list parity and
-     all 30 commands remain required. -->
+     all 31 commands remain required. -->
 
 ### python, docs, config, generic
 ```
 uv run --script plugins/task-flow/tests/test_autopilot.py
+uv run --script plugins/task-flow/tests/test_inbox.py
 uv run --script plugins/task-flow/tests/test_docs.py
 uv run --script plugins/task-flow/tests/test_doctor.py
 uv run --script plugins/task-flow/tests/test_drivers.py

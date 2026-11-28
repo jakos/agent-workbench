@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import approval_witness
+import inbox
 import policy
 import role_contracts
 import signed_approval
@@ -514,6 +515,27 @@ def recover(task: Path, *, human: bool) -> None:
             os.fsync(handle.fileno())
 
 
+def gate_log_or_inbox(task: Path) -> list[dict]:
+    """Read the gate log; an unreadable one parks the task with a `recover` item."""
+    try:
+        return log_entries(task)
+    except Refusal as exc:
+        try:
+            inbox.add(
+                task.parent,
+                task.name,
+                "recover",
+                f"The gate log refused: {exc}. Only a human may recover gate evidence; "
+                "the task is parked until then.",
+                "uv run --script <plugin>/scripts/phase_gate.py recover "
+                f"--task-dir .work/{task.name} --source user  (in a separate terminal)",
+                [f".work/{task.name}/gates.jsonl"],
+            )
+        except (inbox.InboxError, OSError):
+            pass
+        raise
+
+
 def append(task: Path, event: dict) -> None:
     data = (json.dumps(event, sort_keys=True, ensure_ascii=True) + "\n").encode("utf-8")
     with (task / "gates.jsonl").open("ab", buffering=0) as handle:
@@ -913,7 +935,7 @@ def decide(
         return {"allowed": True, "reason": "legacy"}
     try:
         with locked(task):
-            entries = log_entries(task)
+            entries = gate_log_or_inbox(task)
             event = {
                 "schema": SCHEMA,
                 "task": task.name,
@@ -1202,6 +1224,10 @@ def decide(
                 raise Refusal(event["reason"])
             if result_text is not None:
                 publish(task / "status.md", result_text)
+            if action == "approve":
+                inbox.resolve_quietly(task.parent, task.name, "approve", "blocked")
+            elif action == "grant":
+                inbox.resolve_quietly(task.parent, task.name, "grant")
             return event
     except (OSError, policy.ConfigError) as exc:
         raise Refusal("gate evidence unavailable; protected operation refused") from exc
@@ -1612,6 +1638,9 @@ def main(argv: list[str] | None = None) -> int:
             human_confirmation(args.task_dir, args.action, args.ceiling)
         if args.action == "recover":
             recover(args.task_dir, human=human)
+            inbox.resolve_quietly(
+                args.task_dir.resolve().parent, args.task_dir.resolve().name, "recover"
+            )
             print("recovered interrupted tail; retry the original operation")
             return 0
         result = decide(

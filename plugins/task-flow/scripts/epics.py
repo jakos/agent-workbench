@@ -1641,6 +1641,9 @@ def cmd_retry(args: argparse.Namespace) -> str:
         "reset to 0 for the new attempt (authorized by the user)"
     )
     save(root, epic)
+    import inbox
+
+    inbox.resolve_quietly(work_dir(root), args.task_id, "retry", "blocked", "grant")
     return (
         f"archived: attempt {number} of {args.task_id} "
         f"({len(artifacts)} file(s) under {dest.relative_to(root)}); "

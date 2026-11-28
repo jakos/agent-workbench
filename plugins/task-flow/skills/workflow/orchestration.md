@@ -279,9 +279,38 @@ environment; a sandbox error never starts a host command. Existing per-runner ti
 and exit conventions remain unchanged.
 
 For this repository, full shared-list parity still applies: `.claude/task-flow.md`
-and `.claude/task-flow.release.toml` retain the same ordered 30 commands, including
+and `.claude/task-flow.release.toml` retain the same ordered 31 commands, including
 both pinned Ruff checks and plugin validation. `verify.py` refuses disagreement,
 missing, duplicate or stale test entries and self-reference before execution.
+
+## Decision inbox
+
+When a task reaches something only a human can decide, the orchestrator does not wait:
+it writes one inbox item, records what it did in History, and continues with work that
+does not depend on that task. From the repository root:
+
+```
+uv run --quiet --script "${CLAUDE_PLUGIN_ROOT}/scripts/inbox.py" add --task <id> --kind <kind> --why "<one paragraph>" --command "<exact command for the user>" --evidence <path> [--evidence <path>...]
+```
+
+One file per open item, `.work/_inbox/<task>-<kind>.md`; adding an open item again
+updates it. Kinds and the command each one names:
+
+| Kind | Written at | Command for the user |
+| --- | --- | --- |
+| `approve` | the approval gate, when policy requires a human | `/task-flow:task-approve <id>` |
+| `blocked` | a `BLOCKED` plan or implementer, or no progress | answer in `.work/<id>/task.md`, then `/task-flow:task-plan <id>` |
+| `grant` | the round cap | `/task-flow:task-grant <id> <ceiling>` |
+| `retry` | a failed epic member | `/task-flow:task-epic retry <epic-id> <id> --authorized` |
+| `release` | the release approval gate in an unattended run | `/task-flow:task-release --target <t>` |
+| `recover` | an unreadable gate log (written by `phase_gate.py` itself) | `phase_gate.py recover --source user` in a separate terminal |
+| `question` | anything else only the user can answer | the answer's destination |
+
+The inbox grants nothing: every authority still needs its own typed command. The gate
+resolves the item when the matching event lands — approval, grant, re-plan, epic retry
+or recovery — by moving it to `.work/_inbox/resolved/`; `inbox.py resolve --task <id>
+--kind <kind>` does the same for a `question` or `release` the user settled. The user
+reads all open items with `/task-flow:task-inbox`.
 
 ## Phase: new
 
@@ -323,7 +352,9 @@ missing, duplicate or stale test entries and self-reference before execution.
    a new phase; the same command plans again, and the run never falls back to the
    Claude subagent silently.
 2. If `plan.md` starts its open questions with `BLOCKED: yes`: show the questions, set
-   phase `new`, stop. After the user answers, append the answers to `task.md` and re-plan.
+   phase `new`, write a `blocked` inbox item (Decision inbox) quoting the questions,
+   and end this task's run; an autopilot run continues with independent tasks. After
+   the user answers, append the answers to `task.md` and re-plan.
 3. Otherwise set phase `planned` and show a short summary: goal, profiles, number of
    steps, the acceptance criteria verbatim, the verification commands. The History
    line names the planner: `claude`, `claude:<model>` (each followed by `, effort <level>`
@@ -335,7 +366,9 @@ missing, duplicate or stale test entries and self-reference before execution.
    cells when needed. Null totals display unknown with known subtotals preserved in
    reports; never increment a prior total on resume.
 4. **Approval gate.** Apply Policy (`decide plan-approval` and `allow-auto`) first. When it requires a question, ask: approve / edit / cancel (with `AskUserQuestion` when
-   available). Do not continue without an explicit approve. "Edit" means the user's
+   available). Do not continue without an explicit approve. When no one can answer
+   (an autopilot loop, or `--auto` refused by policy), write an `approve` inbox item
+   with the plan summary instead of asking, and end this task's run. "Edit" means the user's
    changes go into `task.md` as constraints and the planner runs again.
    With configured policy, human approval means the exact task-approve command and
    evidence consumer above; a conversational answer alone does not authorize it.
@@ -439,7 +472,7 @@ steps 1-3 again; step 2 reuses an existing worktree or branch and never re-creat
      `unknown`. External rounds already get their `impl-<n>.json` from `implement.py`.
      Without the config, nothing is written.
 4. If the implementer appended `BLOCKED:` to the Log: phase `blocked`, show the problem,
-   stop.
+   write a `blocked` inbox item that quotes the `BLOCKED:` line, and end this task's run.
 
 ## Phase: check (round n)
 
@@ -525,7 +558,8 @@ existing summary instructions. Risk introduces no additional approval gate or st
 Escalate: phase `escalated`, write `summary.md` (stop reason — `no progress` or `round
 cap` — goal, what each round changed, which criteria pass, what still fails with the
 reviewer's fix list, for no progress the repeated failing set, a recommendation), show it,
-stop. The History line names the reason. The user may then edit the plan and run again;
+write an inbox item — `grant` with the next ceiling for the round cap, `blocked` for no
+progress, whose stop no grant overrides — and end this task's run. The History line names the reason. The user may then edit the plan and run again;
 the round count restarts only when they say so.
 
 Resuming: `/task-flow:task-run <id>` continues from the phase in `status.md`.
@@ -719,11 +753,14 @@ completed, and that the `## Tasks` table matches the epic's rows and dependencie
      and append the History line `paused: external implementer failed (<id>)`; do not run
      `next`. Otherwise append a History line to `run.md`, then run `next` again with the
      same `--implementer-kind`.
-   - `wait <id>: <phase>` (semi only): state `paused`, show the task's `summary.md` or
-     `BLOCKED:` line, ask: continue past it (its dependents are skipped) / stop. To retry,
-     the user runs `/task-flow:task-run <id>` themselves and then resumes the autopilot.
-     Continue: add the id to `continue-past`, run `next` again with the same
-     `--implementer-kind`. Stop: as `stop:`.
+   - A task that ended at a stop other than `APPROVED` parks: it already has its inbox
+     item (Decision inbox); append the History line `parked <id>: <kind>` and run `next`
+     again with the same `--implementer-kind`. Dependents of a parked task wait;
+     independent tasks run, in `--semi` and `--full` alike.
+   - `wait-inbox: <n> items`: nothing is runnable until the user decides. State
+     `paused`, append `paused: wait-inbox (<n> items)`, run `inbox.py list` and show its
+     output verbatim. The user types the listed commands; resuming the run calls `next`
+     again.
    - `stop: <reason>`: state `stopped`. `done`: state `done`.
 8. **Report.** On `stopped` or `done` write `report.md`: the stop reason (the `next` line
    verbatim), one row per task (phase, rounds, the implementer profiles used — the
@@ -782,23 +819,23 @@ again; Start approves the tasks that are not `approved` yet with
 or `yes (policy, <date>)` as decided by Policy (preset, rating and run id in Log),
 while tasks already `approved` keep their `plan-approved` line.
 (g) Failure handling is the unchanged `next`: because every row depends on the previous
-one, `--full` skips every task after a failed one (`stop: cannot finish: ...`), and in
-`--semi` choosing "continue past it" also ends in `stop: cannot finish`. Documented,
+one, every task after a failed one waits, and the run ends in `wait-inbox`. Documented,
 not special-cased.
 
 **Stops of an autopilot run:** the start gate (skipped by `--auto` only when Policy allows), backlog or planner
-`BLOCKED` before the loop, `wait` (semi), `stop:` (circuit breaker), `done`, and the pause
+`BLOCKED` before the loop, `wait-inbox` (nothing runnable while tasks are parked), `stop:` (circuit breaker), `done`, and the pause
 after a failed external implementer round (exit 1 or 2; a defined rule, with and without
 `--auto`, because `next` would return `run <id>` for the same task again). The no-commit
 question and the other Preconditions come before a run exists and are preconditions, not
 stops. The breaker has exactly the triggers of `autopilot.py next` (wrong direction,
-cannot finish, burn rate, budget — token scope defaults to Claude, and all scope adds reported external tokens) and is evaluated
+burn rate, budget — token scope defaults to Claude, and all scope adds reported external tokens) and is evaluated
 only between tasks, never inside a task's run; `next` returns `run <id>` for a task
 already in progress.
 
 **Resuming:** `/task-flow:task-autopilot <run-id>` continues from the `run.md` state;
-`paused` by `wait` asks the wait question again; `paused` by the History line `paused:
-external implementer failed (<id>)` skips the wait question and runs `autopilot.py next
+`paused` by `wait-inbox` runs `next` again (decided items have resumed their tasks);
+`paused` by the History line `paused:
+external implementer failed (<id>)` runs `autopilot.py next
 --implementer-kind <implementer kind>`, which returns `run <id>`, so the task's round runs
 again. State `planning` of a `source: tasks` run plans the remaining `new` tasks (step (e)
 of "Explicit task list"); nothing is decomposed. Preconditions are not re-run. A
@@ -1057,6 +1094,9 @@ live in `.claude/task-flow.release.toml` (override with `--config <path>`).
    Skip the question only on exit 0 with `auto (explicit)`; log that explicit
    source. Exit 1 asks; exit 2 refuses. Show current → new version and the
    bump, any `warnings` from step 2 (for example tasks in flight, which do not block a release), the files that change, the changelog entry, the commit message and the tag.
+   When exit 1 requires a question and no one can answer (an unattended run), write a
+   `release` inbox item (Decision inbox) with the version, the bump and the tag, and
+   end; the release itself stays human-only.
    When exit 1 requires a question, ask approve / edit / cancel. Edit version: remember that explicit `<version>` and re-run
    step 2 with it (replacing any version or `--major` / `--minor` / `--patch` in
    `$ARGUMENTS`). Edit entry: write the edited entry to

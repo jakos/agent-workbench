@@ -105,6 +105,6 @@ Configuration, list validation, authorization and sandbox preparation finish bef
 submission, where applicable. Sandbox failures never fall back to host execution.
 
 This repository keeps full shared-list parity: its project verification block and
-release checks contain the same 30 commands in the same order, including pinned Ruff
+release checks contain the same 31 commands in the same order, including pinned Ruff
 and plugin validation. `scripts/verify.py` checks parity and test discovery before
 executing the list. Concurrency changes scheduling, not coverage.
