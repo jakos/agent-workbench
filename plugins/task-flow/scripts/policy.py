@@ -30,11 +30,11 @@ DEFAULTS = {
     "budget_tokens": None,
     "budget_usd": None,
     "risk_paths": [],
+    "auto_replan": 0,
+    "auto_extra_rounds": 0,
+    "auto_epic_retry": 0,
+    "auto_torn_tombstone": 0,
     "autopilot.mode": "semi",
-    "metrics.enabled": False,
-    "metrics.tag_prefix": "task-flow-",
-    "metrics.weeks": 7,
-    "metrics.incident_path": "",
 }
 PRESETS = {
     "supervised": {},
@@ -48,6 +48,17 @@ PRESETS = {
         "autopilot.mode": "full",
     },
 }
+# Bounded automatic recovery. Each key counts how often trusted code may act without a
+# human, per attempt (per task for the tombstone). Presets never set them, and only the
+# project file (the root checkout's policy, the same trusted source as plan_approval)
+# may raise them above 0.
+RECOVERY_KEYS = (
+    "auto_replan",
+    "auto_extra_rounds",
+    "auto_epic_retry",
+    "auto_torn_tombstone",
+)
+RECOVERY_MAX = 2
 DOMAINS = {
     "plan_approval": ("ask", "auto-low-risk", "auto"),
     "push": ("ask", "auto"),
@@ -69,9 +80,12 @@ def parse(text: str) -> dict:
         raise ConfigError("policy: invalid TOML") from None
     # Only display bounded identifier keys; never echo arbitrary paths or values.
     unknown = set(data) - (
-        {key for key in DEFAULTS if "." not in key}
-        | {"preset", "autopilot", "metrics", "publish"}
+        {key for key in DEFAULTS if "." not in key} | {"preset", "autopilot", "publish"}
     )
+    if "metrics" in unknown:
+        raise ConfigError(
+            "metrics: the [metrics] table was removed in task-flow 0.20.0; delete it"
+        )
     if unknown:
         key = min(unknown)
         label = key if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", key) else "policy"
@@ -106,16 +120,6 @@ def parse(text: str) -> dict:
             raise ConfigError("autopilot: expected only mode")
         if "mode" in table:
             data["autopilot.mode"] = table["mode"]
-    if "metrics" in data:
-        table = data.pop("metrics")
-        if not isinstance(table, dict) or set(table) - {
-            "enabled",
-            "tag_prefix",
-            "weeks",
-            "incident_path",
-        }:
-            raise ConfigError("metrics: unknown key or table")
-        data.update({"metrics." + key: value for key, value in table.items()})
     for key, value in data.items():
         valid = True
         if key == "preset":
@@ -131,6 +135,8 @@ def parse(text: str) -> dict:
                 )
         elif key == "isolation_required":
             valid = type(value) is bool
+        elif key in RECOVERY_KEYS:
+            valid = type(value) is int and 0 <= value <= RECOVERY_MAX
         elif key == "budget_tokens":
             valid = type(value) is int and value > 0
         elif key == "budget_usd":
@@ -138,22 +144,6 @@ def parse(text: str) -> dict:
         elif key == "risk_paths":
             valid = isinstance(value, list) and all(
                 isinstance(item, str) and risk.safe_path(item) for item in value
-            )
-        elif key == "metrics.enabled":
-            valid = type(value) is bool
-        elif key == "metrics.weeks":
-            valid = type(value) is int and 1 <= value <= 52
-        elif key == "metrics.tag_prefix":
-            valid = (
-                isinstance(value, str)
-                and bool(value)
-                and not any(c in value for c in "\n\r\0")
-            )
-        elif key == "metrics.incident_path":
-            valid = isinstance(value, str) and (
-                value == ""
-                or risk.safe_path(value)
-                and not any(c in value for c in "*?[]")
             )
         if not valid:
             raise ConfigError(
@@ -178,6 +168,9 @@ def load(project: Path, home: Path) -> dict:
                 f"{source} policy: cannot read UTF-8 configuration"
             ) from None
         files.append({"source": source, "path": str(path.resolve())})
+        if source == "user" and any(key in data for key in RECOVERY_KEYS):
+            key = min(key for key in RECOVERY_KEYS if key in data)
+            raise ConfigError(f"{key}: project-only key; set it in the project policy")
         configured_publish = data.pop("publish", None)
         if source == "project" and configured_publish is not None:
             publication = configured_publish

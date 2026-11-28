@@ -18,11 +18,12 @@
      records, so a clean runner matches a local run. [gates] workers = 4 in the project
      models file bounds independent commands; reports retain input order. Dependent
      commands require workers = 1 (the serial default). Full shared-list parity and
-     all 30 commands remain required. -->
+     all 28 commands remain required. -->
 
 ### python, docs, config, generic
 ```
 uv run --script plugins/task-flow/tests/test_autopilot.py
+uv run --script plugins/task-flow/tests/test_inbox.py
 uv run --script plugins/task-flow/tests/test_docs.py
 uv run --script plugins/task-flow/tests/test_doctor.py
 uv run --script plugins/task-flow/tests/test_drivers.py
@@ -36,7 +37,6 @@ uv run --script plugins/task-flow/tests/test_release.py
 uv run --script plugins/task-flow/tests/test_rules.py
 uv run --script plugins/task-flow/tests/test_task_list.py
 uv run --script plugins/task-flow/tests/test_ci.py
-uv run --script plugins/task-flow/tests/test_sdlc_status.py
 uv run --script plugins/task-flow/tests/test_epics.py
 uv run --script plugins/task-flow/tests/test_task_record.py
 uv run --script plugins/task-flow/tests/test_cli_driver.py
@@ -44,13 +44,11 @@ uv run --script plugins/task-flow/tests/test_role_run.py
 uv run --script plugins/task-flow/tests/test_role_contracts.py
 uv run --script plugins/task-flow/tests/test_risk.py
 uv run --script plugins/task-flow/tests/test_policy.py
-uv run --script plugins/task-flow/tests/test_metrics.py
-uvx ruff==0.17.3 check plugins/task-flow/scripts plugins/task-flow/tests plugins/task-flow/bench
-uvx ruff==0.17.3 format --check plugins/task-flow/scripts plugins/task-flow/tests plugins/task-flow/bench
+uvx ruff==0.17.3 check plugins/task-flow/scripts plugins/task-flow/tests
+uvx ruff==0.17.3 format --check plugins/task-flow/scripts plugins/task-flow/tests
 claude plugin validate .
 uv run --script plugins/task-flow/tests/test_phase_gate.py
 uv run --script plugins/task-flow/tests/test_publish_task.py
-uv run --script plugins/task-flow/tests/test_pr_review.py
 uv run --script plugins/task-flow/tests/test_sandbox.py
 ```
 
@@ -60,13 +58,15 @@ uv run --script plugins/task-flow/tests/test_sandbox.py
   `plugins/*/.claude-plugin/plugin.json` or in `.claude-plugin/marketplace.json`, and
   do not write `CHANGELOG.md` entries. Versions and changelogs are set only by
   `/task-flow:task-release`, configured in `.claude/task-flow.release.toml`.
+- Enforcement paths: `plugins/task-flow/hooks/`,
+  `plugins/task-flow/scripts/phase_gate.py`, `plugins/task-flow/scripts/rules.py`,
+  `plugins/task-flow/scripts/guard.py`, `plugins/task-flow/scripts/approval_witness.py`,
+  `plugins/task-flow/scripts/policy.py` and `plugins/task-flow/scripts/role_contracts.py`.
+  Changes to them are made on a normal branch and pull request, outside task-flow,
+  never as task-flow tasks: the installed plugin would enforce its own rules on the
+  task that changes them.
 
 ## Publication
-
-Advisory PR review is independently opt-in through `.claude/task-flow.pr-review.toml`
-and the trusted-base `REVIEW.md` policy. It remains disabled here. Setup, spending,
-fork exclusions and the provider contract follow REVIEW.md. Human owners
-retain merge decisions; AI review is not a required deterministic check.
 
 Publication stays disabled here. An operator may opt in with the project-only
 `[publish]` table in the project policy configuration. Keep the publication

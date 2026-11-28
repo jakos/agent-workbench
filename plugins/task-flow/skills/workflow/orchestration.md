@@ -55,6 +55,12 @@ For every later phase change, use
 add `--round <n>` only when entering implementing. The gate appends transition History;
 use its `note --message <one-line-text>` action for implementer Log lines, including
 BLOCKED evidence. Never rewrite the protected header. The gate preserves other prose.
+The hook no longer inspects shell commands for `status.md` writes; instead every
+transition and protected action compares `phase`, `round` and `plan-approved` with the
+last allowed decision in `gates.jsonl`, and refuses a new attempt the log cannot
+explain (a base, branch or retry line that no logged attempt and epic History
+account for); either mismatch writes a `recover` inbox item naming the fields.
+`gates.jsonl` stays the authority.
 
 After planning, transition to planned. Approval uses the same script's `approve`
 action with `--source policy`, only if policy authorizes that specific plan.
@@ -279,9 +285,77 @@ environment; a sandbox error never starts a host command. Existing per-runner ti
 and exit conventions remain unchanged.
 
 For this repository, full shared-list parity still applies: `.claude/task-flow.md`
-and `.claude/task-flow.release.toml` retain the same ordered 30 commands, including
+and `.claude/task-flow.release.toml` retain the same ordered 28 commands, including
 both pinned Ruff checks and plugin validation. `verify.py` refuses disagreement,
 missing, duplicate or stale test entries and self-reference before execution.
+
+## Decision inbox
+
+When a task reaches something only a human can decide, the orchestrator does not wait:
+it writes one inbox item, records what it did in History, and continues with work that
+does not depend on that task. From the repository root:
+
+```
+uv run --quiet --script "${CLAUDE_PLUGIN_ROOT}/scripts/inbox.py" add --task <id> --kind <kind> --why "<one paragraph>" --command "<exact command for the user>" --evidence <path> [--evidence <path>...]
+```
+
+One file per open item, `.work/_inbox/<task>-<kind>.md`; adding an open item again
+updates it. Kinds and the command each one names:
+
+| Kind | Written at | Command for the user |
+| --- | --- | --- |
+| `approve` | the approval gate, when policy requires a human | `/task-flow:task-approve <id>` |
+| `blocked` | a `BLOCKED` plan or implementer, or no progress | answer in `.work/<id>/task.md`, then `/task-flow:task-plan <id>` |
+| `grant` | the round cap | `/task-flow:task-grant <id> <ceiling>` |
+| `retry` | a failed epic member | `/task-flow:task-epic retry <epic-id> <id> --authorized` |
+| `release` | the release approval gate in an unattended run | `/task-flow:task-release --target <t>` |
+| `recover` | an unreadable gate log, or a status header that differs from it (written by `phase_gate.py` itself) | `phase_gate.py recover --source user` in a separate terminal for a torn log; restore the named header fields for a mismatch |
+| `question` | anything else only the user can answer | the answer's destination |
+
+The inbox grants nothing: every authority still needs its own typed command. The gate
+resolves the item when the matching event lands — approval, grant, re-plan, epic retry
+or recovery — by moving it to `.work/_inbox/resolved/`; `inbox.py resolve --task <id>
+--kind <kind>` does the same for a `question` or `release` the user settled. The user
+reads all open items with `/task-flow:task-inbox`.
+
+### Bounded automatic recovery (policy keys)
+
+Before writing an inbox item, try the matching recovery. Each one is allowed only by
+an integer key in the project's `.claude/task-flow.policy.toml` (0 by default, at most
+2, never set by a preset) and is recorded with `source policy`:
+
+- `auto_replan` — after a `BLOCKED` plan or implementer, run
+  `uv run --script "${CLAUDE_PLUGIN_ROOT}/scripts/phase_gate.py" replan --task-dir <absolute-task-dir> --message "<the BLOCKED reason>"`.
+  The gate appends the reason to `task.md` under `## Revision <n>`, moves the
+  previous rounds' evidence to `replans/revision-<n>/` (round metrics are renamed
+  `impl-r<n>-<round>.json` and stay in spend accounting), resets the task to phase
+  `new`, round 0, unapproved, records `replan — round reset; source policy` in History
+  and `gates.jsonl`, and opens a `blocked` item that the new plan's approval closes.
+  Then run Phase: plan again; the new plan is approved as Policy says (`auto-low-risk`
+  approves it, otherwise an `approve` inbox item), and policy never approves the
+  plan the re-plan replaced. After implementation started the tree must be clean,
+  because a new baseline must not include abandoned changes. A refusal (the key is
+  used up or 0, a dirty tree, or an enforcement change) means: write the `blocked`
+  item.
+- `auto_extra_rounds` — at the round cap with `CHANGES_REQUESTED`, request the next
+  implementing transition anyway. The gate itself grants one more round, recorded like
+  a user grant with `source policy`, only when the failing set of the last round is a
+  strict subset of the round before, at most `auto_extra_rounds` times per attempt
+  (re-plans included). Refused with `round cap`: escalate and write the `grant` item.
+  No-progress stops (equal sets) are never extended.
+- `auto_epic_retry` — for a failed epic member, run
+  `uv run --quiet --script "${CLAUDE_PLUGIN_ROOT}/scripts/epics.py" retry . <epic-id> <id> --policy`.
+  It archives the attempt and resets the task like the user's `--authorized` retry,
+  recorded as `authorized by policy`. It refuses a member that stopped on no progress
+  (or whose round evidence cannot be read): only the user retries those. A refusal
+  means: write the `retry` item.
+- `auto_torn_tombstone` — applied by the gate itself: a torn final `gates.jsonl` line
+  that is not valid JSON is moved to `gates.jsonl.torn` and recorded as
+  `recovered — torn final line; source policy`. A torn line that parses as JSON, or
+  one beyond the count, writes the `recover` item.
+
+Plan approval, release, the recovery of a parsable gate-log line and no-progress stops
+stay human-only: no key permits them.
 
 ## Phase: new
 
@@ -323,7 +397,9 @@ missing, duplicate or stale test entries and self-reference before execution.
    a new phase; the same command plans again, and the run never falls back to the
    Claude subagent silently.
 2. If `plan.md` starts its open questions with `BLOCKED: yes`: show the questions, set
-   phase `new`, stop. After the user answers, append the answers to `task.md` and re-plan.
+   phase `new`, try `auto_replan` (Bounded automatic recovery), and otherwise write a
+   `blocked` inbox item (Decision inbox) quoting the questions, and end this task's run; an autopilot run continues with independent tasks. After
+   the user answers, append the answers to `task.md` and re-plan.
 3. Otherwise set phase `planned` and show a short summary: goal, profiles, number of
    steps, the acceptance criteria verbatim, the verification commands. The History
    line names the planner: `claude`, `claude:<model>` (each followed by `, effort <level>`
@@ -335,7 +411,9 @@ missing, duplicate or stale test entries and self-reference before execution.
    cells when needed. Null totals display unknown with known subtotals preserved in
    reports; never increment a prior total on resume.
 4. **Approval gate.** Apply Policy (`decide plan-approval` and `allow-auto`) first. When it requires a question, ask: approve / edit / cancel (with `AskUserQuestion` when
-   available). Do not continue without an explicit approve. "Edit" means the user's
+   available). Do not continue without an explicit approve. When no one can answer
+   (an autopilot loop, or `--auto` refused by policy), write an `approve` inbox item
+   with the plan summary instead of asking, and end this task's run. "Edit" means the user's
    changes go into `task.md` as constraints and the planner runs again.
    With configured policy, human approval means the exact task-approve command and
    evidence consumer above; a conversational answer alone does not authorize it.
@@ -411,7 +489,10 @@ steps 1-3 again; step 2 reuses an existing worktree or branch and never re-creat
      run subagent `task-flow:implementer` with the paths, and for n > 1 the path of
      `review-<n-1>.md`, passing the entry's `model` as the subagent call's `model`
      argument when it is not null and its `effort` as the `effort` argument when it is
-     not null, exactly as today otherwise.
+     not null, exactly as today otherwise. The subagent never writes `status.md`: record
+     each `Log: <line>` of its final report as `<line>`, and its `BLOCKED: <reason>` line
+     as is, with `phase_gate.py note --message` (legacy repositories append them under
+     `## Log`).
    - (d) Kind `profile`: the entry's `value` is the profile name. From the repository
      root, in the background
      (the round can outlast the Bash tool's foreground limit), run
@@ -438,8 +519,9 @@ steps 1-3 again; step 2 reuses an existing worktree or branch and never re-creat
      time, never inferred from `models.toml` at finish; an unavailable model stays
      `unknown`. External rounds already get their `impl-<n>.json` from `implement.py`.
      Without the config, nothing is written.
-4. If the implementer appended `BLOCKED:` to the Log: phase `blocked`, show the problem,
-   stop.
+4. If the implementer reported `BLOCKED:` (now in the Log): phase `blocked`, show the problem,
+   try `auto_replan` (Bounded automatic recovery); otherwise write a `blocked` inbox
+   item that quotes the `BLOCKED:` line, and end this task's run.
 
 ## Phase: check (round n)
 
@@ -525,7 +607,8 @@ existing summary instructions. Risk introduces no additional approval gate or st
 Escalate: phase `escalated`, write `summary.md` (stop reason — `no progress` or `round
 cap` — goal, what each round changed, which criteria pass, what still fails with the
 reviewer's fix list, for no progress the repeated failing set, a recommendation), show it,
-stop. The History line names the reason. The user may then edit the plan and run again;
+write an inbox item — `grant` with the next ceiling for the round cap, `blocked` for no
+progress, whose stop no grant overrides — and end this task's run. The History line names the reason. The user may then edit the plan and run again;
 the round count restarts only when they say so.
 
 Resuming: `/task-flow:task-run <id>` continues from the phase in `status.md`.
@@ -703,7 +786,7 @@ completed, and that the `## Tasks` table matches the epic's rows and dependencie
      from the task's current phase. Never rebase an already started task.
      Every within-task stop (BLOCKED, APPROVED, no progress, round cap) and "never stop
      early" apply unchanged and end only that task. On `review-approved` follow Phase:
-     finish steps 1–4, 6 and 7, and replace step 5 with: no push, no PR, keep the worktree,
+     finish steps 1–3, 5 and 6, and replace step 4 with: no push, no PR, keep the worktree,
      ask nothing; these go into `report.md`. After every subagent call add its
      `total_tokens` to the task's `Tokens used`; that column stays Claude subagents only,
      an external implementer round (Phase: implement, step 3d) adds nothing to it. After
@@ -719,11 +802,14 @@ completed, and that the `## Tasks` table matches the epic's rows and dependencie
      and append the History line `paused: external implementer failed (<id>)`; do not run
      `next`. Otherwise append a History line to `run.md`, then run `next` again with the
      same `--implementer-kind`.
-   - `wait <id>: <phase>` (semi only): state `paused`, show the task's `summary.md` or
-     `BLOCKED:` line, ask: continue past it (its dependents are skipped) / stop. To retry,
-     the user runs `/task-flow:task-run <id>` themselves and then resumes the autopilot.
-     Continue: add the id to `continue-past`, run `next` again with the same
-     `--implementer-kind`. Stop: as `stop:`.
+   - A task that ended at a stop other than `APPROVED` parks: it already has its inbox
+     item (Decision inbox); append the History line `parked <id>: <kind>` and run `next`
+     again with the same `--implementer-kind`. Dependents of a parked task wait;
+     independent tasks run, in `--semi` and `--full` alike.
+   - `wait-inbox: <n> items`: nothing is runnable until the user decides. State
+     `paused`, append `paused: wait-inbox (<n> items)`, run `inbox.py list` and show its
+     output verbatim. The user types the listed commands; resuming the run calls `next`
+     again.
    - `stop: <reason>`: state `stopped`. `done`: state `done`.
 8. **Report.** On `stopped` or `done` write `report.md`: the stop reason (the `next` line
    verbatim), one row per task (phase, rounds, the implementer profiles used — the
@@ -782,23 +868,23 @@ again; Start approves the tasks that are not `approved` yet with
 or `yes (policy, <date>)` as decided by Policy (preset, rating and run id in Log),
 while tasks already `approved` keep their `plan-approved` line.
 (g) Failure handling is the unchanged `next`: because every row depends on the previous
-one, `--full` skips every task after a failed one (`stop: cannot finish: ...`), and in
-`--semi` choosing "continue past it" also ends in `stop: cannot finish`. Documented,
+one, every task after a failed one waits, and the run ends in `wait-inbox`. Documented,
 not special-cased.
 
 **Stops of an autopilot run:** the start gate (skipped by `--auto` only when Policy allows), backlog or planner
-`BLOCKED` before the loop, `wait` (semi), `stop:` (circuit breaker), `done`, and the pause
+`BLOCKED` before the loop, `wait-inbox` (nothing runnable while tasks are parked), `stop:` (circuit breaker), `done`, and the pause
 after a failed external implementer round (exit 1 or 2; a defined rule, with and without
 `--auto`, because `next` would return `run <id>` for the same task again). The no-commit
 question and the other Preconditions come before a run exists and are preconditions, not
 stops. The breaker has exactly the triggers of `autopilot.py next` (wrong direction,
-cannot finish, burn rate, budget — token scope defaults to Claude, and all scope adds reported external tokens) and is evaluated
+burn rate, budget — token scope defaults to Claude, and all scope adds reported external tokens) and is evaluated
 only between tasks, never inside a task's run; `next` returns `run <id>` for a task
 already in progress.
 
 **Resuming:** `/task-flow:task-autopilot <run-id>` continues from the `run.md` state;
-`paused` by `wait` asks the wait question again; `paused` by the History line `paused:
-external implementer failed (<id>)` skips the wait question and runs `autopilot.py next
+`paused` by `wait-inbox` runs `next` again (decided items have resumed their tasks);
+`paused` by the History line `paused:
+external implementer failed (<id>)` runs `autopilot.py next
 --implementer-kind <implementer kind>`, which returns `run <id>`, so the task's round runs
 again. State `planning` of a `source: tasks` run plans the remaining `new` tasks (step (e)
 of "Explicit task list"); nothing is decomposed. Preconditions are not re-run. A
@@ -906,27 +992,9 @@ All `epics.py` calls run from the repository root:
 ## Phase: finish — /task-flow:task-finish
 
 1. Refuse unless `last-verdict: APPROVED`.
-2. **SDLC status refresh (opt-in, before summary and commit).** When the selected
-   worktree (or the repository root when `worktree: none`) contains
-   `docs/task-flow/sdlc-status.toml`, run from the repository root, in the background,
-   and wait:
-   `uv run --quiet --script "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc_status.py" finish --repo <abs worktree | abs repository root> --task-file <abs .work/<id>/task.md>`
-   The script validates the whole batch declared by the optional
-   `- SDLC criteria closed by this task: <stage>/<criterion>[, ...]` bullet of
-   `task.md` before changing anything, marks those criteria done in the source,
-   re-renders the `sdlc:status` block of `README.md` and the page
-   `docs/task-flow/ai-native-sdlc.md`, and re-checks them. Exit 0: continue — name the
-   changed source, README block and page in `summary.md` and commit them together with
-   the task's change. Any non-zero exit: show stderr and end the command without
-   changing `status.md` — a validation failure stops finish before the commit (a
-   precondition, not a stop; fix and run the same command again). With no source file
-   or no declaration the script is a byte-for-byte no-op and changes nothing, and
-   repeated finish is idempotent. A repository without `docs/task-flow/sdlc-status.toml`
-   skips this step entirely.
-3. Write `summary.md` with the fixed headings of the summary contract (SKILL.md →
+2. Write `summary.md` with the fixed headings of the summary contract (SKILL.md →
    summary.md): `## Goal`, `## Changes`, `## Verification`, `## Rounds`,
-   `## Out of scope` — goal, what changed (files — including any SDLC status files
-   from step 2), how each criterion was verified, rounds taken, anything left out of
+   `## Out of scope` — goal, what changed (files), how each criterion was verified, rounds taken, anything left out of
    scope.
    For tasks enabled at their recorded base, put the current validated review's
    risk, why and attention list first within `## Goal`, immediately after the summary
@@ -934,7 +1002,7 @@ All `epics.py` calls run from the repository root:
    review; never ask an agent to reassess. Missing review means unavailable.
    Keep the six fixed summary headings (title plus five sections) unchanged.
    Disabled tasks keep the existing summary instructions.
-4. **Task record (opt-in, before the commit).** When the selected worktree (or the
+3. **Task record (opt-in, before the commit).** When the selected worktree (or the
    repository root when `worktree: none`) contains `.claude/task-flow.records.toml`
    with `[records] enabled = true`, run from the repository root, in the background,
    and wait:
@@ -956,37 +1024,39 @@ All `epics.py` calls run from the repository root:
    the old procedure unchanged — no extra approval gate. Record generation never
    commits, pushes, opens a PR, contacts a model or prunes; it reads only the root
    task artifacts listed in SKILL.md → Task records.
-5. Propose a conventional commit message and a PR description built from `summary.md`
-   (plus the trailer block of step 4 when it produced one). For enabled tasks the
+4. Propose a conventional commit message and a PR description built from `summary.md`
+   (plus the trailer block of step 3 when it produced one). For enabled tasks the
    proposed PR description opens its substantive content with the same current-round
    risk, why and attention list from the validated review, before the goal or changes.
    Without a review report unavailable. Do not reassess risk or add an approval gate.
    This step proposes text; publication still requires the existing separate question.
-6. Commit on the task branch (in the worktree) — allowed without asking unless the
-   config says otherwise — including the staged `docs/tasks/<id>.md` from step 4.
+5. Commit on the task branch (in the worktree) — allowed without asking unless the
+   config says otherwise — including the staged `docs/tasks/<id>.md` from step 3.
    For configured policy and a task worktree, use `phase_gate.py finish-commit
    --task-dir <absolute-task-dir> --message-file <message-file>` after staging the
    reviewed changes and deterministic finish files. Show the commit.
-7. With a policy file, call `policy.py decide push` and `policy.py decide pr`
+6. With a policy file, call `policy.py decide push` and `policy.py decide pr`
    with the project and isolation arguments from Policy. Exit 0 permits the action;
    exit 1 asks first; exit 2 refuses. Without a file, use Finish as today.
    Ask before removing the worktree unless Finish allows it.
-8. Phase `done`.
-9. **Prune** (not asked): from the repository root run
+7. Phase `done`.
+8. **Prune** (not asked): from the repository root run
    `uv run --quiet --script "${CLAUDE_PLUGIN_ROOT}/scripts/prune_task.py" .work/<id>` and
    show its output. Every top-level `.md` file stays (task, plan, status, summary, checks,
    reviews) and so do the `impl-*.json` files and the final `role-*.json` metrics of
    external role invocations (only their scratch/progress files are pruned), everything
    else in the folder is deleted, and `worktree/` is left to the
-   worktree question in step 5. If the script exits non-zero, show stderr: exit 2 means it
+   worktree question in step 4. If the script exits non-zero, show stderr: exit 2 means it
    refused and deleted nothing, exit 1 means some entries (`failed: <name>`) could not be
    removed and the rest was pruned. Do not retry or delete by hand.
 
 ### Trusted publication handoff (project opt-in)
 
+Frozen since task-flow 0.20.0: no new features; fixes only.
+
 Without `[publish] enabled = true` in project policy, follow the finish steps above
 unchanged. With opt-in, the existing local finish sequence still runs, including
-the finish gate, deterministic SDLC refresh, summary, record and trailers, and commit.
+the finish gate, summary, record and trailers, and commit.
 Require records enabled and a validated current review with Human attention. The
 review transition must have captured `publication-review-<n>.md` before reviewer
 launch. Missing evidence refuses publication; never manufacture a snapshot after
@@ -995,7 +1065,7 @@ review. No arbitrary source edits are allowed after that snapshot.
 After the local commit, the token-free orchestrator runs
 `uv run --script plugins/task-flow/scripts/publish_task.py prepare --task-dir <absolute-task-dir>`
 and shows `publication-request.md` and its digest. This replaces direct push/PR
-execution in finish step 7 for opted-in tasks. Plan approval grants neither push nor
+execution in finish step 6 for opted-in tasks. Plan approval grants neither push nor
 PR creation. Each action uses its own current policy decision or a human grant from
 `grant-push` / `grant-pr` with the same `--task-dir` in a separate interactive
 terminal. These grants bind the request digest, including attempt, plan, reviewed
@@ -1057,6 +1127,9 @@ live in `.claude/task-flow.release.toml` (override with `--config <path>`).
    Skip the question only on exit 0 with `auto (explicit)`; log that explicit
    source. Exit 1 asks; exit 2 refuses. Show current → new version and the
    bump, any `warnings` from step 2 (for example tasks in flight, which do not block a release), the files that change, the changelog entry, the commit message and the tag.
+   When exit 1 requires a question and no one can answer (an unattended run), write a
+   `release` inbox item (Decision inbox) with the version, the bump and the tag, and
+   end; the release itself stays human-only.
    When exit 1 requires a question, ask approve / edit / cancel. Edit version: remember that explicit `<version>` and re-run
    step 2 with it (replacing any version or `--major` / `--minor` / `--patch` in
    `$ARGUMENTS`). Edit entry: write the edited entry to

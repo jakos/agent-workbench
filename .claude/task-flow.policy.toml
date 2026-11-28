@@ -1,8 +1,8 @@
 # Moving to autonomous is a later decision by the user, to be recorded here.
 preset = "gated"
+# Bounded automatic recovery (task-flow 0.20.0); the plugin template defaults are 0.
+auto_replan = 1
+auto_extra_rounds = 1
+auto_epic_retry = 1
+auto_torn_tombstone = 1
 
-[metrics]
-enabled = false
-tag_prefix = "task-flow-"
-weeks = 7
-incident_path = ""

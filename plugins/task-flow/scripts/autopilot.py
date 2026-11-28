@@ -51,12 +51,17 @@ Subcommands (exit 2 with a message on stderr and nothing on stdout when refusing
   header (absent means claude). All scope adds reported external input/output tokens
   once per invocation, including run-level backlog usage, and retains external-stage
   estimates. Unknown usage prevents a finite all-scope budget from asserting fit.
-- `next <run-dir>`: one line, `run <id>`, `wait <id>: <phase>`, `stop: <reason>` or `done`.
-  The circuit breaker. It is evaluated between tasks only: a task already in progress
-  always gives `run <id>`. Triggers, first match wins: a task in progress; wrong direction
-  (the last two finished tasks both failed); semi mode and a failed task not in
-  continue-past; nothing runnable left (cannot finish, or done); burn rate (the last
-  finished task used more than 2 x its max estimate); budget (spent + the next task's max
+- `next <run-dir>`: one line, `run <id>`, `wait-inbox: <n> items`, `stop: <reason>` or
+  `done`. The circuit breaker. It is evaluated between tasks only: a task already in
+  progress always gives `run <id>`. A failed task (`escalated`, `blocked`), or one back
+  at `new`/`planned` after a policy re-plan that waits for approval, parks: its
+  dependents, direct or transitive, wait, and independent tasks still run, in semi and
+  full mode alike (`continue-past` is accepted and no longer changes `next`). Triggers,
+  first match wins: a task in progress; wrong direction (the last two finished tasks
+  both failed); nothing runnable left (`wait-inbox: <n> items` when a task is parked,
+  where n counts the open `.work/_inbox/` items of this run's tasks and a parked task
+  without an item once, otherwise `done`); burn rate (the last finished task used more
+  than 2 x its max estimate); budget (spent + the next task's max
   estimate exceeds the budget). All are counts and sums read from files. By default
   they count Claude tokens only: under implementer kind `profile`, IMPLEMENT = 0.
   All scope also counts reported external tokens and stops between tasks when unknown
@@ -477,8 +482,6 @@ def load_run(
         phase = header_fields(sections(read_text(status))[""]).get("phase", "")
         if phase not in FINISHED_OK | FAILED | IN_PROGRESS | PENDING | UNAPPROVED:
             raise Refusal(f"{task_id} has unrecognised phase {phase!r}")
-        if for_next and phase in UNAPPROVED:
-            raise Refusal(f"{task_id} is not approved (phase {phase})")
         plan_text = read_text(plan)
         counts = plan_counts(plan_text)
         import models
@@ -963,29 +966,22 @@ def next_step(run: dict) -> str:
         a, b = finished[-2]["id"], finished[-1]["id"]
         return f"stop: wrong direction: {a}, {b} failed in a row"
 
-    if run["mode"] == "semi":
-        for task in tasks:
-            if task["phase"] in FAILED and task["id"] not in run["continue_past"]:
-                return f"wait {task['id']}: {task['phase']}"
-
-    bad = {t["id"] for t in tasks if t["phase"] in FAILED}
-    skipped: list[str] = []
+    # A failed task parks: its dependents wait, independent work carries on, and the
+    # human decides from the inbox. Semi and full runs behave alike here.
+    # A task back at `new`/`planned` (a policy re-plan waiting for approval) parks too.
+    parked = {t["id"] for t in tasks if t["phase"] in FAILED | UNAPPROVED}
+    waiting = set(parked)
     runnable: list[dict] = []
     for task in tasks:
         if task["phase"] not in PENDING:
             continue
-        if any(dep in bad for dep in task["deps"]):
-            bad.add(task["id"])
-            skipped.append(task["id"])
+        if any(dep in waiting for dep in task["deps"]):
+            waiting.add(task["id"])
         else:
             runnable.append(task)
     if not runnable:
-        if skipped:
-            failed = [t["id"] for t in tasks if t["phase"] in FAILED]
-            return (
-                f"stop: cannot finish: {', '.join(skipped)} "
-                f"depend on failed {', '.join(failed)}"
-            )
+        if parked:
+            return f"wait-inbox: {inbox_count(run, parked)} items"
         return "done"
 
     if finished:
@@ -1012,6 +1008,15 @@ def next_step(run: dict) -> str:
             f"> budget {budget}"
         )
     return f"run {candidate['id']}"
+
+
+def inbox_count(run: dict, parked: set[str]) -> int:
+    """Open inbox items for this run's tasks; a parked task without one counts once."""
+    import inbox
+
+    ids = {t["id"] for t in run["tasks"]}
+    items = [i for i in inbox.open_items(Path(run["work"])) if i["task"] in ids]
+    return len(items) + len(parked - {i["task"] for i in items})
 
 
 def delivery_line(task_dir: Path, *, home: Path | None = None) -> str:

@@ -4,13 +4,13 @@
 # ///
 """Prepare local publication evidence; publish only from a separate trusted launcher.
 
+Frozen since task-flow 0.20.0: no new features; fixes only.
+
 No operation commits, merges, rebases, deletes branches or provisions GitHub settings.
 """
 
 import argparse
-import contextlib
 import hashlib
-import io
 import json
 import os
 import re
@@ -202,40 +202,12 @@ def source_tree(worktree: Path) -> str:
 
 
 def finish_files(task: Path, worktree: Path) -> dict:
-    """Compute exact status-derived finish bytes before review, using source copies."""
-    import sdlc_status
+    """Status-derived finish files allowed after review: none since 0.20.0.
 
-    paths = [
-        sdlc_status.SOURCE_RELPATH,
-        sdlc_status.README_RELPATH,
-        sdlc_status.PAGE_RELPATH,
-    ]
-    if not (worktree / paths[0]).exists():
-        return {}
-    with tempfile.TemporaryDirectory(prefix="task-flow-finish-") as tmp:
-        dest = Path(tmp)
-        # SDLC validation requires evidence paths to exist. Copy regular tracked source
-        # files only; no executable code from the checkout is loaded or run.
-        names = git(
-            worktree, "ls-files", "--cached", "--others", "--exclude-standard", "-z"
-        ).split("\0")
-        for name in filter(None, names):
-            source = worktree / name
-            if source.is_symlink() or not source.is_file():
-                continue
-            target = dest / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(source.read_bytes())
-        try:
-            with contextlib.redirect_stdout(io.StringIO()):
-                sdlc_status.cmd_finish(dest, task / "task.md")
-        except (sdlc_status.StatusError, sdlc_status.MarkerError):
-            raise Refusal("cannot derive deterministic SDLC finish files") from None
-        return {
-            str(path).replace("\\", "/"): sha((dest / path).read_bytes())
-            for path in paths
-            if (dest / path).is_file()
-        }
+    The SDLC status page generator was removed in 0.20.0; only the task record is
+    regenerated after review.
+    """
+    return {}
 
 
 def capture_check(task: Path, *, home: Path | None = None) -> None:

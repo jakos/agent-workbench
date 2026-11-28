@@ -111,10 +111,11 @@ class RealRepoListTest(unittest.TestCase):
         gate = verify.gate_argvs(ROOT)
         self.assertEqual(verify.parity_problems(checks, gate), [])
         self.assertEqual(verify.test_guard_problems(checks, ROOT), [])
-        self.assertEqual(len(checks), 30)
+        self.assertEqual(len(checks), 28)
         listed = verify.listed_tests(checks)
         inherited = [
             "autopilot",
+            "inbox",
             "docs",
             "doctor",
             "drivers",
@@ -128,7 +129,6 @@ class RealRepoListTest(unittest.TestCase):
             "rules",
             "task_list",
             "ci",
-            "sdlc_status",
             "epics",
             "task_record",
             "cli_driver",
@@ -136,10 +136,8 @@ class RealRepoListTest(unittest.TestCase):
             "role_contracts",
             "risk",
             "policy",
-            "metrics",
             "phase_gate",
             "publish_task",
-            "pr_review",
             "sandbox",
         ]
         self.assertEqual(
@@ -161,7 +159,6 @@ class RealRepoListTest(unittest.TestCase):
         paths = [
             "plugins/task-flow/scripts",
             "plugins/task-flow/tests",
-            "plugins/task-flow/bench",
         ]
         self.assertEqual(
             ruff,
@@ -170,17 +167,20 @@ class RealRepoListTest(unittest.TestCase):
                 ["uvx", "ruff==0.17.3", "format", "--check", *paths],
             ],
         )
-        self.assertEqual(checks[23:26], [*ruff, ["claude", "plugin", "validate", "."]])
+        start = checks.index(ruff[0])
+        self.assertEqual(
+            checks[start : start + 3], [*ruff, ["claude", "plugin", "validate", "."]]
+        )
         expected_tests = [
             ["uv", "run", "--script", path] for path in verify.listed_tests(checks)
         ]
         self.assertEqual(
             checks,
             [
-                *expected_tests[:23],
+                *expected_tests[:start],
                 *ruff,
                 ["claude", "plugin", "validate", "."],
-                *expected_tests[23:],
+                *expected_tests[start:],
             ],
         )
         for check in checks:

@@ -365,6 +365,23 @@ class GateLogRetentionTest(unittest.TestCase):
             self.assertTrue(prune_task.is_kept(path))
             self.assertEqual(path.read_bytes(), b"original gate bytes\n")
 
+    def test_replan_evidence_is_kept(self) -> None:
+        import sys
+
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+        import prune_task
+
+        with tempfile.TemporaryDirectory() as folder:
+            replans = Path(folder) / "replans"
+            replans.mkdir()
+            self.assertTrue(prune_task.is_kept(replans))
+            other = Path(folder) / "scratch"
+            other.mkdir()
+            self.assertFalse(prune_task.is_kept(other))
+            renamed = Path(folder) / "impl-r1-1.json"
+            renamed.write_text("{}", encoding="utf-8")
+            self.assertTrue(prune_task.is_kept(renamed))  # stays in spend totals
+
 
 if __name__ == "__main__":
     unittest.main()

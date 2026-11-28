@@ -424,7 +424,7 @@ declared_paths = 5
         with self.assertRaisesRegex(models.ConfigError, "during an implementer round"):
             models.resolve_implementer(self.repo, task)
 
-    def test_routing_change_after_epic_retry_fails_closed_on_old_rounds(self) -> None:
+    def test_routing_change_after_epic_retry_repins_at_round_boundary(self) -> None:
         task = self.routed_task(round_number=1)
         # The old attempt reached round 1; the retry archives its files and resets.
         archive = self.repo / ".work/_epics/e/attempts/t/attempt-1"
@@ -445,11 +445,55 @@ declared_paths = 5
             status.read_text(encoding="utf-8").replace("- round: 0", "- round: 1"),
             encoding="utf-8",
         )
-        # A round-1 file left by the old attempt cannot be told apart from a crashed
-        # round 1 of the new attempt, so a config change there fails closed.
+        # The old attempt's round-1 metrics equal their archived copy and the retry
+        # moved its progress log away, so round 1 of the new attempt has not started:
+        # a config change at this boundary re-pins.
         self.project(self.routing().replace("steps = 2", "steps = 3", 1))
+        evidence = models.resolve_implementer(self.repo, task)["routing"]
+        pin = models.attempt_record(self.repo, task, evidence)
+        self.assertEqual(pin["attempt"], "e/1")
+        models.publish_attempt(task, pin)
+        # Once the new round 1 has started (its progress log exists), a change fails
+        # closed again.
+        (task / "impl-1.progress.jsonl").write_text("{}\n", encoding="utf-8")
+        self.project(self.routing().replace("steps = 2", "steps = 4", 1))
         with self.assertRaisesRegex(models.ConfigError, "during an implementer round"):
             models.resolve_implementer(self.repo, task)
+
+    def test_policy_retry_starts_a_new_attempt(self) -> None:
+        task = self.routed_task(round_number=1)
+        archive = self.repo / ".work/_epics/e/attempts/t/attempt-1"
+        archive.mkdir(parents=True)
+        (archive / "spend.md").write_text("snapshot", encoding="utf-8")
+        (archive / "impl-1.json").write_bytes((task / "impl-1.json").read_bytes())
+        status = task / "status.md"
+        text = status.read_text(encoding="utf-8").replace(
+            "## Log",
+            "- date approved ? round reset to 0 for attempt 1 of epic e "
+            "(authorized by policy; auto_epic_retry)\n## Log",
+        )
+        status.write_text(text.replace("- round: 1", "- round: 0"), encoding="utf-8")
+        evidence = models.resolve_implementer(self.repo, task)["routing"]
+        fresh = models.attempt_record(self.repo, task, evidence)
+        self.assertEqual(fresh["attempt"], "e/1")
+        import phase_gate
+
+        inputs = phase_gate.attempt_inputs(
+            status.read_text(encoding="utf-8"),
+            {"base": "main", "branch": "task/t"},
+            task,
+        )
+        self.assertEqual(inputs[2], ["e/1"])
+        # Without archived spend evidence the policy line is not trusted either.
+        (archive / "spend.md").unlink()
+        with self.assertRaises(models.ConfigError):
+            models.attempt_record(self.repo, task, evidence)
+        with self.assertRaises(phase_gate.Refusal):
+            phase_gate.attempt_inputs(
+                status.read_text(encoding="utf-8"),
+                {"base": "main", "branch": "task/t"},
+                task,
+            )
 
     def test_routing_config_change_mid_round_is_refused(self) -> None:
         task = self.routed_task()

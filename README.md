@@ -37,8 +37,8 @@ the guide records task evidence and explains declared epic dependencies.
 flowchart TD
     foundation["Finished: foundation, CI, task records, epics"]
     roles["Finished: configurable roles and CLI drivers"]
-    control["Finished: risk, policy, enforced gates, metrics"]
-    review["Finished: opt-in publication and advisory PR review"]
+    control["Finished: risk, policy, enforced gates"]
+    review["Finished: opt-in publication (frozen)"]
     commands["Finished: command sandboxing"]
     isolation["Waiting / unfinished: whole-session isolation; replacement awaits approval"]
     quality["Planned: scheduled evals, design / UI roles"]

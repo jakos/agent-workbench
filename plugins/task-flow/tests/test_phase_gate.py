@@ -66,6 +66,10 @@ PROMPT = {
     "prompt": "/task-flow:task-run t1",
 }
 
+# A changed attempt identity is refused by authorization or, once the log has
+# decisions, earlier as a header that differs from the gate log.
+IDENTITY_CHANGED = "authorization|attempt not in the log"
+
 UNRELATED_SCRIPT_COMMANDS = (
     "uv run --script plugins/task-flow/tests/test_gates.py",
     "uv run --script plugins/task-flow/tests/test_implement.py",
@@ -106,7 +110,19 @@ class GateFixture(unittest.TestCase):
     def write(self, name: str, text: str) -> None:
         (self.task / name).write_text(text, encoding="utf-8", newline="\n")
 
-    def set_state(self, phase: str, number: int) -> None:
+    def set_state(self, phase: str, number: int, *, logged: bool = True) -> None:
+        """Write a status header; once a gate log exists, log a matching decision.
+
+        The fixture shortcut stands for the transitions a real run would record, so
+        the transition-time tamper check sees a consistent header. `logged=False`
+        writes a hand edit the log does not know about.
+        """
+        approval = "yes (user, 2025-12-14)"
+        path = self.task / "status.md"
+        if path.exists():
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if line.startswith("- plan-approved: "):
+                    approval = line.removeprefix("- plan-approved: ")
         self.write(
             "status.md",
             f"""# Status: t1
@@ -115,7 +131,7 @@ class GateFixture(unittest.TestCase):
 - base: main
 - branch: task/t1
 - worktree: none
-- plan-approved: yes (user, 2025-12-14)
+- plan-approved: {approval}
 - last-verdict: none
 ## History
 - created
@@ -123,6 +139,28 @@ class GateFixture(unittest.TestCase):
 fixture text that must survive
 """,
         )
+        if logged and (self.task / "gates.jsonl").exists():
+            text, fields = gate.status(self.task)
+            entries = gate.log_entries(self.task)
+            gate.append(
+                self.task,
+                {
+                    "schema": gate.SCHEMA,
+                    "task": "t1",
+                    "run": None,
+                    "time": datetime.now(UTC).isoformat(),
+                    "action": "transition",
+                    "before": {"phase": phase, "round": number},
+                    "after": {"phase": phase, "round": number},
+                    "allowed": True,
+                    "reason": "fixture shortcut",
+                    "policy": gate.digest(b""),
+                    "source": "policy",
+                    "plan": gate.digest((self.task / "plan.md").read_bytes()),
+                    "attempt": gate.resolved_attempt(text, fields, self.task, entries),
+                    "ceiling": 0,
+                },
+            )
 
     def call(self, action: str, **kwargs: object) -> dict:
         return gate.decide(self.task, action, home=self.home, **kwargs)
@@ -1134,7 +1172,7 @@ class PhaseGateTest(GateFixture):
                 "- created\n- round reset to 0 for attempt 1 of epic e1 — authorized by the user",
             ),
         )
-        with self.assertRaisesRegex(gate.Refusal, "authorization"):
+        with self.assertRaisesRegex(gate.Refusal, IDENTITY_CHANGED):
             self.call("implement")
 
     def test_prompt_grant_cannot_cross_attempts(self) -> None:
@@ -1144,7 +1182,7 @@ class PhaseGateTest(GateFixture):
         )
         text, _ = gate.status(self.task)
         self.write("status.md", text.replace("- base: main", "- base: changed-base"))
-        with self.assertRaisesRegex(gate.Refusal, "does not match"):
+        with self.assertRaisesRegex(gate.Refusal, "attempt not in the log"):
             self.call("grant", source="user", ceiling=4)
         self.assertFalse(gate.log_entries(self.task)[-1]["allowed"])
 
@@ -1448,29 +1486,17 @@ class PhaseGateTest(GateFixture):
             [entry["action"] for entry in gate.log_entries(self.task)],
         )
 
-    def test_status_write_forms_stay_refused(self) -> None:
+    def test_bash_naming_status_is_not_refused_but_hand_edit_is_detected(
+        self,
+    ) -> None:
         self.start()
-        writes = (
-            "echo x > .work/t1/status.md",
-            "echo x >.work/t1/status.md",
-            "echo x >> .work/t1/status.md",
-            "echo x 1> .work/t1/status.md",
-            "echo x >| .work/t1/status.md",
-            'echo x > ".work/t1/status.md"',
-            "cat a 2>&1 > .work/t1/status.md",
-            "$p = '.work/t1/status.md'; 'x' > $p",
-            "echo x | tee .work/t1/status.md",
-            "sed -i s/a/b/ .work/t1/status.md",
-            "perl -pi -e s/a/b/ .work/t1/status.md",
-            "python -c \"open('.work/t1/status.md','w')\"",
-            "python3 -c \"open('.work/t1/status.md','w')\"",
-            "Set-Content -Path .work/t1/status.md -Value x",
-            "Add-Content .work/t1/status.md x",
-            "'x' | Out-File .work/t1/status.md",
-        )
         gate.hook({**PROMPT, "cwd": str(self.project)}, home=self.home)
         for tool in ("Bash", "PowerShell"):
-            for command in writes:
+            for command in (
+                "echo x > .work/t1/status.md",
+                "sed -i s/round/x/ .work/t1/status.md",
+                "cat .work/t1/status.md 2>&1",
+            ):
                 payload = {
                     "cwd": str(self.project),
                     "session_id": PROMPT["session_id"],
@@ -1478,40 +1504,100 @@ class PhaseGateTest(GateFixture):
                     "tool_input": {"command": command},
                 }
                 with self.subTest(tool=tool, command=command):
-                    self.assertIn("direct status", gate.hook(payload, home=self.home))
-                    self.assertEqual(
-                        gate.log_entries(self.task)[-1]["action"],
-                        "direct-status-mutation",
-                    )
-        for tool in ("Bash", "PowerShell"):
-            payload = {
-                "cwd": str(self.project),
-                "tool_name": tool,
-                "tool_input": {"command": "echo x > .work/t1/status.md"},
-            }
-            with self.subTest(tool=tool, context=False):
-                self.assertIsNotNone(gate.hook(payload, home=self.home))
+                    self.assertIsNone(gate.hook(payload, home=self.home))
+        self.assertNotIn(
+            "direct-status-mutation",
+            [entry["action"] for entry in gate.log_entries(self.task)],
+        )
+        # An untouched status passes the next transition.
+        self.evidence(1)
+        self.call("transition", target="checking")
+        # A hand-edited phase is refused at the next transition, with an inbox item.
+        self.set_state("reviewing", 1, logged=False)
+        with self.assertRaisesRegex(gate.Refusal, "differs from the gate log: phase"):
+            self.call("transition", target="review-approved")
+        item = self.project / ".work" / "_inbox" / "t1-recover.md"
+        self.assertIn("phase reviewing (log: checking)", item.read_text("utf-8"))
+        self.assertFalse(gate.log_entries(self.task)[-1]["allowed"])
+        # A hand edit of the approval source is detected too.
+        self.set_state("checking", 1, logged=False)
+        text = (self.task / "status.md").read_text(encoding="utf-8")
+        self.write(
+            "status.md",
+            text.replace("plan-approved: yes (user,", "plan-approved: yes (policy,"),
+        )
+        with self.assertRaisesRegex(gate.Refusal, "plan-approved"):
+            self.call("check")
+        self.write("status.md", text)
+        self.call("check")
 
-    def test_status_write_classifies_redirect_targets(self) -> None:
-        for command in (
-            "cat a.md > b.txt",
-            "cat status.md 2>&1",
-            "cat status.md *>&1",
-            "Get-Content status.md 2>$NULL",
-        ):
-            with self.subTest(command=command):
-                self.assertFalse(gate.status_write(command))
-        for command in (
-            "echo x *> status.md",
-            "cat status.md >",
-            "cat status.md > $(echo out)",
-            "cat status.md > %OUT%",
-            "cat status.md >(cat)",
-        ):
-            with self.subTest(command=command):
-                self.assertTrue(gate.status_write(command))
+    def test_tamper_cases_and_recovery(self) -> None:
+        self.config.write_text('plan_approval = "auto"\n', encoding="utf-8")
+        self.start()
+        item = self.project / ".work" / "_inbox" / "t1-recover.md"
+        # A round-only edit is refused.
+        self.set_state("implementing", 2, logged=False)
+        with self.assertRaisesRegex(gate.Refusal, "round 2 \\(log: 1\\)"):
+            self.call("implement")
+        self.assertTrue(item.is_file())
+        # Restoring the header lets the task resume, and the item closes.
+        self.set_state("implementing", 1, logged=False)
+        self.call("implement")
+        self.assertFalse(item.exists())
+        # A forged new attempt (edited base) that no logged attempt explains: refused,
+        # even under auto approval, so the round count cannot be reset by hand.
+        text = (self.task / "status.md").read_text(encoding="utf-8")
+        forged = (
+            text.replace("- base: main", "- base: main ")
+            .replace("- phase: implementing", "- phase: approved")
+            .replace("- round: 1", "- round: 0")
+        )
+        self.write("status.md", forged)
+        with self.assertRaisesRegex(gate.Refusal, "attempt not in the log"):
+            self.call("approve")
+        self.assertTrue(item.is_file())
+        # A forged epic retry (History line plus archived spend, no epic record) and
+        # an earlier refused hash do not explain the new attempt either.
+        archive = self.project / ".work/_epics/e1/attempts/t1/attempt-2"
+        archive.mkdir(parents=True)
+        (archive / "spend.md").write_text("forged", encoding="utf-8")
+        retried = forged.replace(
+            "- created",
+            "- created\n- round reset to 0 for attempt 2 of epic e1 (authorized by policy)",
+        )
+        self.write("status.md", retried)
+        with self.assertRaisesRegex(gate.Refusal, "attempt not in the log"):
+            self.call("approve")
 
-    def test_record_finish_hook_checks_review_before_generation(self) -> None:
+    def test_header_one_decision_behind_is_accepted_after_a_crash(self) -> None:
+        self.start()
+        self.evidence(1)
+        with (
+            patch.object(gate, "publish", side_effect=OSError("crash")),
+            self.assertRaises(gate.Refusal),
+        ):
+            self.call("transition", target="checking")
+        # The decision was appended, the header was not published: the repeat completes.
+        self.assertEqual(gate.status(self.task)[1]["phase"], "implementing")
+        self.call("transition", target="checking")
+        self.assertEqual(gate.status(self.task)[1]["phase"], "checking")
+
+    def test_raw_git_commit_in_task_context_keeps_the_finish_gate(self) -> None:
+        self.start()
+        gate.hook({**PROMPT, "cwd": str(self.project)}, home=self.home)
+        commit = {
+            "cwd": str(self.project),
+            "session_id": PROMPT["session_id"],
+            "tool_name": "Bash",
+            "tool_input": {"command": "git commit -am wip"},
+        }
+        self.assertIn("does not match", gate.hook(commit, home=self.home) or "")
+        last = gate.log_entries(self.task)[-1]
+        self.assertEqual((last["action"], last["allowed"]), ("finish", False))
+
+    def test_record_render_checks_review_itself(self) -> None:
+        import task_record
+
         self.start()
         payload = {
             "cwd": str(self.project),
@@ -1520,17 +1606,13 @@ class PhaseGateTest(GateFixture):
                 "command": f'uv run --script plugins/task-flow/scripts/task_record.py render --repo "{self.project}" --task-dir "{self.task}"'
             },
         }
-        self.assertIn("phase", gate.hook(payload, home=self.home))
-        self.assertFalse(gate.log_entries(self.task)[-1]["allowed"])
-        payload["tool_input"]["command"] = (
-            f'uv run --script "plugins/task-flow/scripts/task_record.py" render --repo "{self.project}" --task-dir "{self.task}"'
-        )
-        self.assertIn("phase", gate.hook(payload, home=self.home))
-        self.evidence(1)
-        self.review(1)
-        self.set_state("review-approved", 1)
         self.assertIsNone(gate.hook(payload, home=self.home))
-        self.assertEqual(gate.log_entries(self.task)[-1]["action"], "finish")
+        records = self.project / ".claude" / "task-flow.records.toml"
+        records.write_text("[records]\nenabled = true\n", encoding="utf-8")
+        argv = ["render", "--repo", str(self.project), "--task-dir", str(self.task)]
+        self.assertNotEqual(task_record.main(argv), 0)
+        last = gate.log_entries(self.task)[-1]
+        self.assertEqual((last["action"], last["allowed"]), ("finish", False))
 
     def test_script_mentions_are_unrelated_in_configured_repository(self) -> None:
         for context in (False, True):
@@ -1571,13 +1653,13 @@ class PhaseGateTest(GateFixture):
                     "tool_input": {"command": command},
                 }
                 with self.subTest(tool=tool, command=command):
+                    # The scripts gate themselves; shell text no longer selects a gate.
                     self.assertIsNone(gate.hook(payload, home=self.home))
-                    self.assertIn(
-                        "context",
+                    self.assertIsNone(
                         gate.hook(
                             {**payload, "agent_type": "task-flow:implementer"},
                             home=self.home,
-                        ),
+                        )
                     )
 
     def test_hook_rejects_malformed_payload_objects(self) -> None:
@@ -1597,6 +1679,272 @@ class PhaseGateTest(GateFixture):
             )
         )
         self.assertEqual(list((self.project / ".work").glob(".gate-context-*")), [])
+
+
+class RecoveryPolicyTest(GateFixture):
+    """Bounded automatic recovery: extra round, re-plan and torn-line tombstone."""
+
+    def policy(self, text: str) -> None:
+        self.config.write_text(text, encoding="utf-8")
+
+    def two_rounds(self, first: tuple[bool, bool], second: tuple[bool, bool]) -> None:
+        """Run rounds 1 and 2 to a CHANGES_REQUESTED review at round 2.
+
+        Each tuple is (command fails, AC1 fails) for that round.
+        """
+        self.start()
+        command, criterion = first
+        self.evidence(1, "FAIL" if command else "PASS")
+        self.review(1, "CHANGES_REQUESTED", failed_ac=criterion)
+        self.set_state("reviewing", 1)
+        self.call("transition", target="implementing", number=2)
+        command, criterion = second
+        self.evidence(2, "FAIL" if command else "PASS")
+        self.review(2, "CHANGES_REQUESTED", failed_ac=criterion)
+        self.set_state("reviewing", 2)
+
+    def test_policy_grant_when_converging(self) -> None:
+        self.policy("max_rounds = 2\nauto_extra_rounds = 1\n")
+        self.two_rounds((True, True), (False, True))
+        self.call("transition", target="implementing", number=3)
+        grant, transition = gate.log_entries(self.task)[-2:]
+        self.assertEqual(
+            (grant["action"], grant["source"], grant["ceiling"], grant["allowed"]),
+            ("grant", "policy", 3, True),
+        )
+        self.assertNotIn("authorization", grant)
+        self.assertEqual(transition["after"], {"phase": "implementing", "round": 3})
+        history = (self.task / "status.md").read_text(encoding="utf-8")
+        self.assertIn("grant — ceiling 3; source policy (failing set shrank)", history)
+        self.call("implement", number=3)
+        # The allowance is used up: a further shrink at round 3 is not granted.
+        self.evidence(3)
+        self.review(3, "CHANGES_REQUESTED")
+        self.set_state("reviewing", 3)
+        with self.assertRaisesRegex(gate.Refusal, "round cap"):
+            self.call("transition", target="implementing", number=4)
+
+    def test_no_policy_grant_when_sets_are_equal_or_larger(self) -> None:
+        self.policy("max_rounds = 2\nauto_extra_rounds = 2\n")
+        self.two_rounds((False, True), (False, True))
+        commands = ["python -V"]
+        self.assertEqual(gate.stopped(self.task, 2, PLAN, commands, 2), "no progress")
+        with self.assertRaisesRegex(gate.Refusal, "round cap"):
+            self.call("transition", target="implementing", number=3)
+        self.evidence(2, "FAIL")
+        self.review(2, "CHANGES_REQUESTED", failed_ac=True)
+        with self.assertRaisesRegex(gate.Refusal, "round cap"):
+            self.call("transition", target="implementing", number=3)
+        # A different failure is not convergence either, even if no larger.
+        self.evidence(1)
+        self.review(1, "CHANGES_REQUESTED", failed_ac=True)
+        self.evidence(2, "FAIL")
+        self.review(2, "CHANGES_REQUESTED")
+        with self.assertRaisesRegex(gate.Refusal, "round cap"):
+            self.call("transition", target="implementing", number=3)
+        self.assertFalse(
+            any(
+                e["action"] == "grant" and e["allowed"]
+                for e in gate.log_entries(self.task)
+            )
+        )
+
+    def test_no_policy_grant_when_key_is_zero(self) -> None:
+        self.policy("max_rounds = 2\n")
+        self.two_rounds((True, True), (False, True))
+        with self.assertRaisesRegex(gate.Refusal, "round cap"):
+            self.call("transition", target="implementing", number=3)
+
+    def test_forged_policy_grants_never_exceed_the_allowance(self) -> None:
+        loaded = {"values": {"max_rounds": 2, "auto_extra_rounds": 1}}
+        base = {"action": "grant", "allowed": True, "attempt": "a", "plan": "p"}
+        entries = [
+            dict(base, source="policy", ceiling=3),
+            dict(base, source="policy", ceiling=4),
+            dict(base, source="policy", ceiling=9),
+        ]
+        self.assertEqual(gate.round_limit(entries, "a", "p", loaded), (3, 1))
+        forged = [dict(base, source="policy", ceiling=9), *entries]
+        self.assertEqual(gate.round_limit(forged, "a", "p", loaded), (2, 1))
+        # Policy grants count per attempt: one for an earlier plan uses the allowance.
+        earlier = [dict(base, plan="q", source="policy", ceiling=3), *entries]
+        self.assertEqual(gate.round_limit(earlier, "a", "p", loaded), (2, 1))
+        loaded["values"]["auto_extra_rounds"] = 0
+        self.assertEqual(gate.round_limit(entries, "a", "p", loaded), (2, 0))
+        user = [dict(base, source="user", ceiling=5), *entries]
+        self.assertEqual(gate.round_limit(user, "a", "p", loaded), (5, 0))
+
+    def blocked_implementer(self) -> None:
+        self.write("task.md", "# Task: t1\nDo the thing.\n")
+        self.start()
+        self.call("note", message="BLOCKED: plan names a module that does not exist")
+        self.call("transition", target="blocked")
+
+    def git_project(self) -> None:
+        if shutil.which("git") is None:
+            self.skipTest("git is not installed")
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+        exclude = self.project / ".git" / "info" / "exclude"
+        exclude.write_text(".work/\n.claude/\n", encoding="utf-8")
+
+    def test_replan_needs_a_clean_tree_after_implementation(self) -> None:
+        self.git_project()
+        self.policy("auto_replan = 1\n")
+        self.blocked_implementer()
+        # An untracked new file (BLOCKED stops before `git add -A`) is not clean.
+        (self.project / "src.py").write_text("abandoned\n", encoding="utf-8")
+        with self.assertRaisesRegex(gate.Refusal, "clean tree"):
+            self.call("replan", message="r")
+        subprocess.run(["git", "-C", str(self.project), "add", "src.py"], check=True)
+        with self.assertRaisesRegex(gate.Refusal, "clean tree"):
+            self.call("replan", message="r")
+        self.assertEqual(gate.status(self.task)[1]["phase"], "blocked")
+        self.assertTrue((self.task / "checks-0.md").is_file())
+
+    def test_replan_after_implementer_blocked(self) -> None:
+        self.git_project()
+        self.policy('preset = "gated"\nauto_replan = 1\n')
+        self.blocked_implementer()
+        self.write("impl-1.json", "{}")
+        self.write("impl-1.progress.jsonl", "{}\n")
+        inbox = self.project / ".work" / "_inbox"
+        inbox.mkdir()
+        (inbox / "t1-blocked.md").write_text("open", encoding="utf-8")
+        for refused in (
+            {"source": "user", "message": "r"},
+            {"source": "policy", "message": ""},
+        ):
+            with self.assertRaises(gate.Refusal):
+                self.call("replan", **refused)
+        self.call("replan", message="the module is called b, not a")
+        text, state = gate.status(self.task)
+        self.assertEqual(
+            (state["phase"], state["round"], state["plan-approved"]), ("new", 0, "no")
+        )
+        self.assertIn("replan — round reset; source policy (revision 1)", text)
+        self.assertEqual(gate.current_log(text).strip(), "")
+        request = (self.task / "task.md").read_text(encoding="utf-8")
+        self.assertIn("## Revision 1\n", request)
+        self.assertIn("Reason: the module is called b, not a", request)
+        archive = self.task / "replans" / "revision-1"
+        self.assertTrue((archive / "checks-0.md").is_file())
+        self.assertTrue((archive / "impl-1.progress.jsonl").is_file())
+        self.assertFalse((self.task / "checks-0.md").exists())
+        self.assertFalse((self.task / "impl-1.progress.jsonl").exists())
+        # Old metrics stay in spend accounting under a name no new round reuses.
+        self.assertFalse((self.task / "impl-1.json").exists())
+        self.assertTrue((self.task / "impl-r1-1.json").is_file())
+        # The blocked item stays open until the new plan is approved.
+        self.assertIn(
+            "Re-plan 1 by policy is pending",
+            (inbox / "t1-blocked.md").read_text("utf-8"),
+        )
+        event = gate.log_entries(self.task)[-1]
+        self.assertEqual(
+            (event["action"], event["source"], event["after"]),
+            ("replan", "policy", {"phase": "new", "round": 0}),
+        )
+        # The new plan is approved as policy says, then runs from round 0.
+        self.call("transition", target="planned")
+        with self.assertRaisesRegex(gate.Refusal, "plan it replaced"):
+            self.call("approve", source="policy")
+        self.write("plan.md", PLAN.replace("src/a.py", "src/b.py"))
+        self.call("approve", source="policy")
+        self.assertFalse((inbox / "t1-blocked.md").exists())
+        self.call("transition", target="baseline")
+        # The allowance is used up: the next BLOCKED parks the task.
+        self.evidence(0)
+        self.call("transition", target="implementing", number=1)
+        with self.assertRaisesRegex(gate.Refusal, "blocked requires"):
+            self.call("transition", target="blocked")
+        self.call("note", message="BLOCKED: still wrong")
+        self.call("transition", target="blocked")
+        with self.assertRaisesRegex(gate.Refusal, "auto_replan"):
+            self.call("replan", message="again")
+
+    def test_replan_after_planner_blocked_and_refusals(self) -> None:
+        blocked = PLAN.replace(
+            "## Risks / open questions\n",
+            "## Risks / open questions\nBLOCKED: yes\n- Which database?\n",
+        )
+        self.write("plan.md", blocked)
+        self.write("task.md", "# Task: t1\n")
+        self.set_state("new", 0)
+        with self.assertRaisesRegex(gate.Refusal, "auto_replan"):
+            self.call("replan", message="pick the default database")
+        self.policy("auto_replan = 1\n")
+        (self.task / "replans" / "revision-1").mkdir(parents=True)
+        self.call("replan", message="pick the default database")
+        # An existing archive (an earlier attempt's) is never reused.
+        self.assertIn("## Revision 2", (self.task / "task.md").read_text("utf-8"))
+        self.assertTrue((self.task / "replans" / "revision-2").is_dir())
+        self.write(
+            "plan.md",
+            blocked.replace(
+                "- Which database?", "- enforcement change; do it outside task-flow"
+            ),
+        )
+        self.policy("auto_replan = 2\n")
+        with self.assertRaisesRegex(gate.Refusal, "enforcement change"):
+            self.call("replan", message="again")
+        self.write("plan.md", PLAN)
+        self.policy("auto_replan = 2\n")
+        with self.assertRaisesRegex(gate.Refusal, "BLOCKED evidence"):
+            self.call("replan", message="nothing is blocked")
+
+    def torn(self, fragment: bytes) -> None:
+        with (self.task / "gates.jsonl").open("ab") as handle:
+            handle.write(fragment)
+
+    def test_tombstone_moves_a_torn_non_json_line(self) -> None:
+        self.policy("auto_torn_tombstone = 1\n")
+        self.approve()
+        self.torn(b'{"incomplete":')
+        self.call("transition", target="baseline")
+        self.assertEqual(
+            (self.task / "gates.jsonl.torn").read_bytes(), b'{"incomplete":\n'
+        )
+        entries = gate.log_entries(self.task)
+        recovered = entries[-2]
+        self.assertEqual(
+            (recovered["action"], recovered["source"]), ("recover", "policy")
+        )
+        self.assertTrue(recovered["reason"].startswith("torn:"))
+        self.assertIn(
+            gate.TOMBSTONE_HISTORY,
+            (self.task / "status.md").read_text(encoding="utf-8"),
+        )
+        # The allowance is used up: the next torn line parks the task.
+        self.torn(b"garbage")
+        with self.assertRaisesRegex(gate.Refusal, "interrupted gate log"):
+            self.call("transition", target="implementing", number=1)
+        self.assertTrue((self.project / ".work" / "_inbox" / "t1-recover.md").is_file())
+
+    def test_tombstone_never_touches_a_parsable_line_or_runs_when_zero(self) -> None:
+        self.policy("auto_torn_tombstone = 2\n")
+        self.approve()
+        self.torn(b'{"action": "grant"}')
+        before = (self.task / "gates.jsonl").read_bytes()
+        with self.assertRaisesRegex(gate.Refusal, "interrupted gate log"):
+            self.call("transition", target="baseline")
+        self.assertEqual((self.task / "gates.jsonl").read_bytes(), before)
+        self.assertFalse((self.task / "gates.jsonl.torn").exists())
+        item = self.project / ".work" / "_inbox" / "t1-recover.md"
+        self.assertIn("recover --task-dir .work/t1", item.read_text("utf-8"))
+        # A damaged earlier line: no tombstone, and the recover item is written.
+        item.unlink()
+        lines = before.split(b"\n")
+        (self.task / "gates.jsonl").write_bytes(b"garbage\n" + lines[0] + b"\n{")
+        with self.assertRaises(gate.Refusal):
+            self.call("transition", target="baseline")
+        self.assertTrue(item.is_file())
+        self.assertFalse((self.task / "gates.jsonl.torn").exists())
+        self.policy("auto_torn_tombstone = 0\n")
+        (self.task / "gates.jsonl").write_bytes(before[: before.rindex(b"\n") + 1])
+        self.torn(b"{")
+        with self.assertRaisesRegex(gate.Refusal, "interrupted gate log"):
+            self.call("transition", target="baseline")
+        self.assertFalse((self.task / "gates.jsonl.torn").exists())
 
 
 class RebaseTest(GateFixture):
@@ -2044,7 +2392,7 @@ class RebaseTest(GateFixture):
                     ("transition", {"target": "baseline"}),
                 ):
                     before = (self.task / "status.md").read_bytes()
-                    with self.assertRaisesRegex(gate.Refusal, "authorization"):
+                    with self.assertRaisesRegex(gate.Refusal, IDENTITY_CHANGED):
                         self.call(action, **kwargs)
                     self.assertEqual(before, (self.task / "status.md").read_bytes())
                 self.write(
@@ -2053,7 +2401,7 @@ class RebaseTest(GateFixture):
                         "round: 0", "round: 1"
                     ),
                 )
-                with self.assertRaisesRegex(gate.Refusal, "authorization"):
+                with self.assertRaisesRegex(gate.Refusal, IDENTITY_CHANGED):
                     self.call("implement", number=1)
 
     def test_human_tokens_grant_ceiling_and_multiple_links(self) -> None:

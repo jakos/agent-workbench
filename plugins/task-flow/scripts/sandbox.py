@@ -4,6 +4,8 @@
 # ///
 """Run model-influenced commands in a Podman or Docker container (opt-in per repository).
 
+Frozen since task-flow 0.20.0: no new features; fixes only.
+
 A git worktree separates files, not processes. With a `[sandbox]` table in the
 repository's `.claude/task-flow.models.toml`, the commands that model-written code can
 influence run in a container instead of on the host: the API-loop implementer's
