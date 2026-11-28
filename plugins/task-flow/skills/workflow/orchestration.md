@@ -312,6 +312,45 @@ or recovery — by moving it to `.work/_inbox/resolved/`; `inbox.py resolve --ta
 --kind <kind>` does the same for a `question` or `release` the user settled. The user
 reads all open items with `/task-flow:task-inbox`.
 
+### Bounded automatic recovery (policy keys)
+
+Before writing an inbox item, try the matching recovery. Each one is allowed only by
+an integer key in the project's `.claude/task-flow.policy.toml` (0 by default, at most
+2, never set by a preset) and is recorded with `source policy`:
+
+- `auto_replan` — after a `BLOCKED` plan or implementer, run
+  `uv run --script "${CLAUDE_PLUGIN_ROOT}/scripts/phase_gate.py" replan --task-dir <absolute-task-dir> --message "<the BLOCKED reason>"`.
+  The gate appends the reason to `task.md` under `## Revision <n>`, moves the
+  previous rounds' evidence to `replans/revision-<n>/` (round metrics are renamed
+  `impl-r<n>-<round>.json` and stay in spend accounting), resets the task to phase
+  `new`, round 0, unapproved, records `replan — round reset; source policy` in History
+  and `gates.jsonl`, and opens a `blocked` item that the new plan's approval closes.
+  Then run Phase: plan again; the new plan is approved as Policy says (`auto-low-risk`
+  approves it, otherwise an `approve` inbox item), and policy never approves the
+  plan the re-plan replaced. After implementation started the tree must be clean,
+  because a new baseline must not include abandoned changes. A refusal (the key is
+  used up or 0, a dirty tree, or an enforcement change) means: write the `blocked`
+  item.
+- `auto_extra_rounds` — at the round cap with `CHANGES_REQUESTED`, request the next
+  implementing transition anyway. The gate itself grants one more round, recorded like
+  a user grant with `source policy`, only when the failing set of the last round is a
+  strict subset of the round before, at most `auto_extra_rounds` times per attempt
+  (re-plans included). Refused with `round cap`: escalate and write the `grant` item.
+  No-progress stops (equal sets) are never extended.
+- `auto_epic_retry` — for a failed epic member, run
+  `uv run --quiet --script "${CLAUDE_PLUGIN_ROOT}/scripts/epics.py" retry . <epic-id> <id> --policy`.
+  It archives the attempt and resets the task like the user's `--authorized` retry,
+  recorded as `authorized by policy`. It refuses a member that stopped on no progress
+  (or whose round evidence cannot be read): only the user retries those. A refusal
+  means: write the `retry` item.
+- `auto_torn_tombstone` — applied by the gate itself: a torn final `gates.jsonl` line
+  that is not valid JSON is moved to `gates.jsonl.torn` and recorded as
+  `recovered — torn final line; source policy`. A torn line that parses as JSON, or
+  one beyond the count, writes the `recover` item.
+
+Plan approval, release, the recovery of a parsable gate-log line and no-progress stops
+stay human-only: no key permits them.
+
 ## Phase: new
 
 1. Read `.claude/task-flow.md` if it exists (format: `${CLAUDE_PLUGIN_ROOT}/templates/task-flow.md`).
@@ -352,8 +391,8 @@ reads all open items with `/task-flow:task-inbox`.
    a new phase; the same command plans again, and the run never falls back to the
    Claude subagent silently.
 2. If `plan.md` starts its open questions with `BLOCKED: yes`: show the questions, set
-   phase `new`, write a `blocked` inbox item (Decision inbox) quoting the questions,
-   and end this task's run; an autopilot run continues with independent tasks. After
+   phase `new`, try `auto_replan` (Bounded automatic recovery), and otherwise write a
+   `blocked` inbox item (Decision inbox) quoting the questions, and end this task's run; an autopilot run continues with independent tasks. After
    the user answers, append the answers to `task.md` and re-plan.
 3. Otherwise set phase `planned` and show a short summary: goal, profiles, number of
    steps, the acceptance criteria verbatim, the verification commands. The History
@@ -472,7 +511,8 @@ steps 1-3 again; step 2 reuses an existing worktree or branch and never re-creat
      `unknown`. External rounds already get their `impl-<n>.json` from `implement.py`.
      Without the config, nothing is written.
 4. If the implementer appended `BLOCKED:` to the Log: phase `blocked`, show the problem,
-   write a `blocked` inbox item that quotes the `BLOCKED:` line, and end this task's run.
+   try `auto_replan` (Bounded automatic recovery); otherwise write a `blocked` inbox
+   item that quotes the `BLOCKED:` line, and end this task's run.
 
 ## Phase: check (round n)
 

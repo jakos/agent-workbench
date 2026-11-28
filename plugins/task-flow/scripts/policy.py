@@ -30,6 +30,10 @@ DEFAULTS = {
     "budget_tokens": None,
     "budget_usd": None,
     "risk_paths": [],
+    "auto_replan": 0,
+    "auto_extra_rounds": 0,
+    "auto_epic_retry": 0,
+    "auto_torn_tombstone": 0,
     "autopilot.mode": "semi",
     "metrics.enabled": False,
     "metrics.tag_prefix": "task-flow-",
@@ -48,6 +52,17 @@ PRESETS = {
         "autopilot.mode": "full",
     },
 }
+# Bounded automatic recovery. Each key counts how often trusted code may act without a
+# human, per attempt (per task for the tombstone). Presets never set them, and only the
+# project file (the root checkout's policy, the same trusted source as plan_approval)
+# may raise them above 0.
+RECOVERY_KEYS = (
+    "auto_replan",
+    "auto_extra_rounds",
+    "auto_epic_retry",
+    "auto_torn_tombstone",
+)
+RECOVERY_MAX = 2
 DOMAINS = {
     "plan_approval": ("ask", "auto-low-risk", "auto"),
     "push": ("ask", "auto"),
@@ -131,6 +146,8 @@ def parse(text: str) -> dict:
                 )
         elif key == "isolation_required":
             valid = type(value) is bool
+        elif key in RECOVERY_KEYS:
+            valid = type(value) is int and 0 <= value <= RECOVERY_MAX
         elif key == "budget_tokens":
             valid = type(value) is int and value > 0
         elif key == "budget_usd":
@@ -178,6 +195,9 @@ def load(project: Path, home: Path) -> dict:
                 f"{source} policy: cannot read UTF-8 configuration"
             ) from None
         files.append({"source": source, "path": str(path.resolve())})
+        if source == "user" and any(key in data for key in RECOVERY_KEYS):
+            key = min(key for key in RECOVERY_KEYS if key in data)
+            raise ConfigError(f"{key}: project-only key; set it in the project policy")
         configured_publish = data.pop("publish", None)
         if source == "project" and configured_publish is not None:
             publication = configured_publish

@@ -347,10 +347,12 @@ stops cannot be overridden by an extra-round grant.
   the remaining rounds. This is a mechanical comparison of the two rounds' tables, not a
   judgment. An empty set (blocking findings only) never triggers it.
 - After round 3 without `APPROVED`, or on no progress: stop, write `summary.md` with the
-  stop reason (for no progress, also the repeated failing set), what passed, what still fails and why, and hand back to the human. Never
-  start a 4th round on your own.
+  stop reason (for no progress, also the repeated failing set), what passed, what still fails and why, and write an inbox item. Never
+  start a 4th round on your own: only a user grant, or the gate's own policy grant
+  under `auto_extra_rounds` when the failing set shrank, raises the cap.
 - An implementer that finds the plan wrong stops and appends `BLOCKED: <problem>` to
-  `status.md`. The orchestrator returns to the human, not to the planner on its own.
+  `status.md`. The orchestrator re-plans only through the gate's bounded `replan`
+  under `auto_replan`; otherwise it writes an inbox item for the human.
 
 ### Stops
 

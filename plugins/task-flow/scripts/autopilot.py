@@ -53,7 +53,8 @@ Subcommands (exit 2 with a message on stderr and nothing on stdout when refusing
   estimates. Unknown usage prevents a finite all-scope budget from asserting fit.
 - `next <run-dir>`: one line, `run <id>`, `wait-inbox: <n> items`, `stop: <reason>` or
   `done`. The circuit breaker. It is evaluated between tasks only: a task already in
-  progress always gives `run <id>`. A failed task (`escalated`, `blocked`) parks: its
+  progress always gives `run <id>`. A failed task (`escalated`, `blocked`), or one back
+  at `new`/`planned` after a policy re-plan that waits for approval, parks: its
   dependents, direct or transitive, wait, and independent tasks still run, in semi and
   full mode alike (`continue-past` is accepted and no longer changes `next`). Triggers,
   first match wins: a task in progress; wrong direction (the last two finished tasks
@@ -481,8 +482,6 @@ def load_run(
         phase = header_fields(sections(read_text(status))[""]).get("phase", "")
         if phase not in FINISHED_OK | FAILED | IN_PROGRESS | PENDING | UNAPPROVED:
             raise Refusal(f"{task_id} has unrecognised phase {phase!r}")
-        if for_next and phase in UNAPPROVED:
-            raise Refusal(f"{task_id} is not approved (phase {phase})")
         plan_text = read_text(plan)
         counts = plan_counts(plan_text)
         import models
@@ -969,7 +968,8 @@ def next_step(run: dict) -> str:
 
     # A failed task parks: its dependents wait, independent work carries on, and the
     # human decides from the inbox. Semi and full runs behave alike here.
-    parked = {t["id"] for t in tasks if t["phase"] in FAILED}
+    # A task back at `new`/`planned` (a policy re-plan waiting for approval) parks too.
+    parked = {t["id"] for t in tasks if t["phase"] in FAILED | UNAPPROVED}
     waiting = set(parked)
     runnable: list[dict] = []
     for task in tasks:

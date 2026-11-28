@@ -450,6 +450,24 @@ class InboxParkingTest(RunFixture):
             self.out("next"), "stop: wrong direction: a, b failed in a row"
         )
 
+    def test_replanned_task_waiting_for_approval_parks(self):
+        self.run_md(
+            [
+                ("a", "-", "10", "planned"),
+                ("b", "a", "0", "approved"),
+                ("c", "-", "0", "approved"),
+            ]
+        )
+        self.assertEqual(self.out("next"), "run c")
+        self.run_md(
+            [
+                ("a", "-", "10", "new"),
+                ("b", "a", "0", "approved"),
+                ("c", "-", "10", "done"),
+            ]
+        )
+        self.assertEqual(self.out("next"), "wait-inbox: 1 items")
+
     def test_count_ignores_items_of_other_tasks(self):
         self.run_md([("a", "-", "10", "escalated"), ("b", "a", "0", "approved")])
         self.park("elsewhere")
@@ -671,11 +689,9 @@ class MalformedTest(RunFixture):
             result = self.call("next")
             self.assertEqual((result.returncode, result.stdout), (2, b""))
             self.assertTrue(result.stderr)
-        with self.subTest("unapproved task for next"):
+        with self.subTest("unapproved task parks for next"):
             self.run_md([("a", "-", "0", "planned")])
-            result = self.call("next")
-            self.assertEqual((result.returncode, result.stdout), (2, b""))
-            self.assertTrue(result.stderr)
+            self.assertEqual(self.out("next"), "wait-inbox: 1 items")
             self.assertEqual(self.call("estimate").returncode, 0)
 
     def test_malformed_external_inputs_exit_2(self):

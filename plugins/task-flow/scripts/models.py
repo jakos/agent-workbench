@@ -961,6 +961,50 @@ def read_status(task_dir: Path) -> str:
         raise ConfigError(f"{path}: {exc}") from exc
 
 
+RETRY_LINE = re.compile(r"round reset to 0 for attempt (\d+) of epic ([\w-]+) ")
+RETRY_AUTHORITY = ("authorized by the user", "authorized by policy")
+REPLAN_LINE = re.compile(r"replan — round reset; source policy \(revision (\d+)\)")
+
+
+def restart_archive(
+    project_root: Path, task_dir: Path, text: str
+) -> tuple[str | None, Path | None]:
+    """The label and archive of the newest restart in History: epic retry or re-plan."""
+    history = text.split("## History", 1)[-1].split("## Log", 1)[0]
+    label = archive = None
+    for line in history.splitlines():
+        match = RETRY_LINE.search(line)
+        if match and any(word in line for word in RETRY_AUTHORITY):
+            label = f"{match[2]}/{match[1]}"
+            archive = (
+                project_root
+                / ".work"
+                / "_epics"
+                / match[2]
+                / "attempts"
+                / task_dir.name
+                / f"attempt-{match[1]}"
+            )
+        replanned = REPLAN_LINE.search(line)
+        if replanned:
+            label = f"{label or 'initial'}+revision-{replanned[1]}"
+            archive = None  # A re-plan renames old metrics; nothing to compare.
+    return label, archive
+
+
+def leftover(archive: Path | None, path: Path) -> bool:
+    """A round file byte-identical to its copy in the newest restart archive."""
+    copy = archive / path.name if archive is not None else None
+    try:
+        return (
+            copy is not None
+            and copy.is_file()
+            and copy.read_bytes() == path.read_bytes()
+        )
+    except OSError:
+        return False
+
+
 def attempt_record(
     project_root: Path, task_dir: Path, evidence: dict | None
 ) -> dict | None:
@@ -973,8 +1017,8 @@ def attempt_record(
     archive = None
     pin = None
     for line in history.splitlines():
-        match = re.search(r"round reset to 0 for attempt (\d+) of epic ([\w-]+) ", line)
-        if match and "authorized by the user" in line:
+        match = RETRY_LINE.search(line)
+        if match and any(word in line for word in RETRY_AUTHORITY):
             archive = (
                 project_root
                 / ".work"
@@ -987,6 +1031,13 @@ def attempt_record(
             if not (archive / "spend.md").is_file():
                 raise ConfigError("routing retry has no archived spend evidence")
             retry = f"{match[2]}/{match[1]}"
+            pin = None
+        replanned = REPLAN_LINE.search(line)
+        if replanned:
+            # A policy re-plan restarts the rounds on a new plan: the old pin ends. It
+            # renamed the old round metrics, so no archive comparison is needed.
+            archive = None
+            retry = f"{retry or 'initial'}+revision-{replanned[1]}"
             pin = None
         if ROUTING_EVENT in line:
             try:
@@ -1017,7 +1068,8 @@ def attempt_record(
         return None
     round_match = re.search(r"^- round: (\d+)$", text, re.MULTILINE)
     started = (round_match and int(round_match[1]) > 0) or any(
-        task_dir.glob("impl-*.json")
+        re.fullmatch(r"impl-\d+\.json", path.name)
+        for path in task_dir.glob("impl-*.json")
     )
     # Epic retries copy old round files before resetting status; those exact archived
     # files do not mean the new attempt has already started.
@@ -1026,11 +1078,7 @@ def attempt_record(
         and archive
         and round_match
         and round_match[1] in {"0", "1"}
-        and all(
-            (archive / path.name).is_file()
-            and (archive / path.name).read_bytes() == path.read_bytes()
-            for path in task_dir.glob("impl-*.json")
-        )
+        and all(leftover(archive, path) for path in task_dir.glob("impl-*.json"))
     )
     if started and not archived_retry:
         raise ConfigError(
@@ -1043,17 +1091,23 @@ def round_in_progress(task_dir: Path, text: str) -> bool:
     """Whether the current round's implementer has started (fails closed).
 
     A round has started once implement.py wrote its progress log or its metrics. A
-    status without a readable round counts as started. After an epic retry the old
-    attempt's round files stay in the task directory, so those rounds count as
-    started too: a crashed round of the new attempt cannot be told apart from them.
+    status without a readable round counts as started. An epic retry or a policy
+    re-plan moves the old progress logs into its archive and leaves the old metrics
+    in place for spend accounting; metrics byte-identical to the archived copy are the
+    old attempt's, not a started round. implement.py creates the progress log first
+    (it only warns when it cannot), so a crashed round of the new attempt normally
+    still counts as started.
     """
     match = re.search(r"^- round: (\d+)$", text, re.MULTILINE)
     if not match:
         return True
-    return any(
-        (task_dir / name).is_file()
-        for name in (f"impl-{match[1]}.json", f"impl-{match[1]}.progress.jsonl")
-    )
+    if (task_dir / f"impl-{match[1]}.progress.jsonl").is_file():
+        return True
+    metrics = task_dir / f"impl-{match[1]}.json"
+    if not metrics.is_file():
+        return False
+    _label, archive = restart_archive(task_dir.parent.parent, task_dir, text)
+    return not leftover(archive, metrics)
 
 
 def repin_entry(
@@ -1200,7 +1254,12 @@ def bind_implementer_host(task_dir: Path, profile: str, profiles: dict) -> None:
             phase_gate.publish(pin, json.dumps(binding, sort_keys=True) + "\n")
             return
     current_metrics = task_dir / f"impl-{state['round']}.json"
-    if current_metrics.is_file() and not pin.is_file():
+    _label, archive = restart_archive(project, task_dir, text)
+    if (
+        current_metrics.is_file()
+        and not pin.is_file()
+        and not leftover(archive, current_metrics)
+    ):
         raise ConfigError(
             "cannot adopt an implementation round started without a host pin"
         )

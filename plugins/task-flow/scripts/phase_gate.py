@@ -182,7 +182,9 @@ def attempt_inputs(text: str, fields: dict, task: Path | None = None) -> list:
     retries = []
     for line in history.splitlines():
         match = re.search(r"round reset to 0 for attempt (\d+) of epic ([\w-]+) ", line)
-        if match and "authorized by the user" in line:
+        if match and (
+            "authorized by the user" in line or "authorized by policy" in line
+        ):
             if task is not None:
                 archive = (
                     task.parent
@@ -515,11 +517,238 @@ def recover(task: Path, *, human: bool) -> None:
             os.fsync(handle.fileno())
 
 
-def gate_log_or_inbox(task: Path) -> list[dict]:
-    """Read the gate log; an unreadable one parks the task with a `recover` item."""
+REPLAN_HISTORY = "replan — round reset; source policy"
+REPLAN_LOG = "replan {number} — earlier BLOCKED lines are answered"
+REPLAN_ARCHIVE = ("checks-*.md", "review-*.md", "summary.md", "impl-*.progress.jsonl")
+ROUND_METRICS = re.compile(r"impl-(\d+)\.json")
+TOMBSTONE_HISTORY = "recovered — torn final line; source policy"
+
+
+def current_log(text: str) -> str:
+    """The status Log after the last re-plan marker: older BLOCKED lines are answered."""
+    log = text.split("\n## Log\n", 1)[1]
+    marker = re.compile(
+        r"^replan \d+ — earlier BLOCKED lines are answered$", re.MULTILINE
+    )
+    found = list(marker.finditer(log))
+    return log[found[-1].end() :] if found else log
+
+
+def history_line(text: str | None, note: str) -> str | None:
+    if text is None:
+        return None
+    stamp = datetime.now(UTC).isoformat()
+    return text.replace("\n## Log\n", f"\n- {stamp} {note}\n## Log\n", 1)
+
+
+def replan(
+    task: Path,
+    text: str,
+    state: dict,
+    entries: list[dict],
+    event: dict,
+    loaded: dict,
+    validated: role_contracts.Validation,
+    message: str | None,
+) -> str:
+    """Bounded automatic re-plan after BLOCKED, under the project's `auto_replan`.
+
+    The reason is appended to task.md as an audited revision, the previous rounds'
+    evidence is moved under `replans/revision-<n>/`, the round metrics are renamed
+    `impl-r<n>-<round>.json` in place (they stay in spend accounting), and the task
+    returns to phase `new`, round 0, unapproved. The new plan is approved as policy
+    says, never here, and never the same plan again (see `decide` → approve). After
+    implementation started, the tree must be clean: a new baseline taken on top of
+    abandoned changes would hide their regressions as pre-existing failures. The
+    attempt identity is unchanged, so the count holds across re-plans.
+    """
+    if event["source"] != "policy":
+        raise Refusal("replan is policy recovery; a human re-plans with task-plan")
+    if not message or "\n" in message or "\r" in message:
+        raise Refusal("replan requires one non-empty reason line")
+    used = sum(
+        1
+        for e in entries
+        if e["allowed"] and e["action"] == "replan" and e["attempt"] == event["attempt"]
+    )
+    if used >= loaded["values"].get("auto_replan", 0):
+        raise Refusal("auto_replan allows no further re-plan; park the task")
+    implementer_blocked = state["phase"] == "blocked" and re.search(
+        r"^BLOCKED: \S", current_log(text), re.MULTILINE
+    )
+    planner_blocked = (
+        state["phase"] in ("new", "planned")
+        and state["round"] == 0
+        and validated.blocked
+    )
+    if not (implementer_blocked or planner_blocked):
+        raise Refusal(
+            "replan requires BLOCKED evidence from the planner or implementer"
+        )
+    if planner_blocked and "enforcement change" in "\n".join(validated_risks(task)):
+        raise Refusal("an enforcement change is done outside task-flow; park the task")
+    if implementer_blocked and state["round"] >= 1:
+        tree = (
+            task.parent.parent
+            if state["worktree"] == "none"
+            else task.parent.parent / state["worktree"]
+        )
+        # Untracked files count: a BLOCKED implementer stops before `git add -A`.
+        if git_output(tree, "status", "--porcelain", "--untracked-files=all"):
+            raise Refusal(
+                "replan needs a clean tree; the abandoned changes are left to a human"
+            )
+    existing = [
+        int(path.name.removeprefix("revision-"))
+        for path in (task / "replans").glob("revision-*")
+        if path.name.removeprefix("revision-").isdigit()
+    ]
+    number = max(existing, default=0) + 1
+    archive = task / "replans" / f"revision-{number}"
+    archive.mkdir(parents=True)
+    for pattern in (*REPLAN_ARCHIVE, ".implementer-host.json"):
+        for path in sorted(task.glob(pattern)):
+            if path.is_file():
+                (archive / path.name).write_bytes(path.read_bytes())
+                path.unlink()
+    for path in sorted(task.glob("impl-*.json")):
+        match = ROUND_METRICS.fullmatch(path.name)
+        if match and path.is_file():
+            os.replace(path, task / f"impl-r{number}-{match[1]}.json")
+    request = task / "task.md"
+    body = read(request) if request.exists() else ""
+    stamp = datetime.now(UTC).isoformat()
+    revision = (
+        f"\n## Revision {number}\n"
+        f"Re-planned by policy (auto_replan) at {stamp}. Reason: {message}\n"
+    )
+    publish(
+        request, body + ("" if body.endswith("\n") or not body else "\n") + revision
+    )
+    event["after"] = {"phase": "new", "round": 0}
+    event["ceiling"] = 0
+    updated = text
+    for field, value in (
+        ("phase", "new"),
+        ("round", "0"),
+        ("plan-approved", "no"),
+        ("last-verdict", "none"),
+    ):
+        current = state[field]
+        updated = updated.replace(f"- {field}: {current}\n", f"- {field}: {value}\n", 1)
+    updated = history_line(updated, f"{REPLAN_HISTORY} (revision {number})")
+    marker = REPLAN_LOG.format(number=number)
+    try:
+        inbox.add(
+            task.parent,
+            task.name,
+            "blocked",
+            f"Re-plan {number} by policy is pending: {message}. If no run is planning "
+            "it, run the planner; the item closes when the new plan is approved.",
+            f"/task-flow:task-plan {task.name}",
+            [f".work/{task.name}/task.md"],
+        )
+    except (inbox.InboxError, OSError):
+        pass
+    return updated + ("" if updated.endswith("\n") else "\n") + marker + "\n"
+
+
+def validated_risks(task: Path) -> list[str]:
+    try:
+        sections, _ = role_contracts._sections(read(task / "plan.md"))
+    except Refusal:
+        return []
+    return sections.get("Risks / open questions", [])
+
+
+def tombstone(task: Path, loaded: dict) -> bool:
+    """Move a torn, non-JSON final gate-log line aside under `auto_torn_tombstone`.
+
+    Only a final fragment without its newline that does not parse as JSON qualifies:
+    a torn line that parses could carry authority and still needs the human `recover`.
+    Every earlier line must parse. The fragment is appended to `gates.jsonl.torn`
+    before the log is rewritten without it plus a policy `recover` event.
+    """
+    if loaded.get("mode") == "legacy":
+        return False
+    path = task / "gates.jsonl"
+    raw = path.read_bytes()
+    if not raw or raw.endswith(b"\n"):
+        return False
+    prefix, _, fragment = raw.rpartition(b"\n")
+    try:
+        json.loads(fragment)
+        return False  # Parsable: only a human may decide whether it carried authority.
+    except (ValueError, UnicodeError):
+        pass
+    allowance = loaded["values"].get("auto_torn_tombstone", 0)
+    if allowance <= 0:
+        return False
+    kept = prefix + b"\n" if prefix else b""
+    try:
+        entries = parse_log(kept, task.name)
+    except Refusal:
+        return False  # An earlier line is damaged too: a human recovers.
+    used = sum(
+        1
+        for e in entries
+        if e["action"] == "recover"
+        and e["source"] == "policy"
+        and e["reason"].startswith("torn:")
+    )
+    if used >= allowance:
+        return False
+    event = {
+        "schema": SCHEMA,
+        "task": task.name,
+        "run": None,
+        "time": datetime.now(UTC).isoformat(),
+        "action": "recover",
+        "before": None,
+        "after": None,
+        "allowed": True,
+        "reason": "torn:" + digest(fragment),
+        "policy": digest(json.dumps(loaded, sort_keys=True).encode()),
+        "source": "policy",
+        "plan": digest(b""),
+        "attempt": digest(b""),
+        "ceiling": 0,
+    }
+    with (task / "gates.jsonl.torn").open("ab", buffering=0) as handle:
+        handle.write(fragment + b"\n")
+        os.fsync(handle.fileno())
+    data = kept + (json.dumps(event, sort_keys=True, ensure_ascii=True) + "\n").encode()
+    fd, name = tempfile.mkstemp(prefix=".gates-", dir=task)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+    try:
+        text, _ = status(task)
+        publish(task / "status.md", history_line(text, TOMBSTONE_HISTORY))
+    except (Refusal, OSError):
+        pass  # The gate log records the recovery; History is a courtesy copy.
+    return True
+
+
+def gate_log_or_inbox(task: Path, loaded: dict | None = None) -> list[dict]:
+    """Read the gate log; policy may tombstone a torn tail, else park with `recover`."""
     try:
         return log_entries(task)
     except Refusal as exc:
+        try:
+            if (
+                loaded is not None
+                and str(exc).startswith("interrupted gate log")
+                and tombstone(task, loaded)
+            ):
+                return log_entries(task)
+        except (Refusal, OSError):
+            pass  # Fall through: park the task with a recover item.
         try:
             inbox.add(
                 task.parent,
@@ -583,6 +812,85 @@ def stopped(
     if number >= ceiling:
         return "round cap"
     return None
+
+
+def round_limit(
+    entries: list[dict], attempt_hash: str, plan_hash: str, loaded: dict
+) -> tuple[int, int]:
+    """The round ceiling of this plan and attempt, and the policy grants it used.
+
+    A user grant of this plan raises the ceiling to its value. Policy grants are
+    counted per attempt, across re-plans: each one uses the project's
+    `auto_extra_rounds` allowance, and one of this plan raises the ceiling only while
+    the allowance lasts and only by exactly one round, so a forged log line can never
+    add more than the policy itself permits.
+    """
+    limit = loaded["values"]["max_rounds"]
+    allowance = loaded["values"].get("auto_extra_rounds", 0)
+    used = 0
+    for entry in entries:
+        if not (
+            entry["action"] == "grant"
+            and entry["allowed"]
+            and entry["attempt"] == attempt_hash
+        ):
+            continue
+        if entry["source"] == "user":
+            if entry["plan"] == plan_hash:
+                limit = max(limit, entry["ceiling"])
+        elif entry["source"] == "policy" and used < allowance:
+            used += 1
+            if entry["plan"] == plan_hash and entry["ceiling"] == limit + 1:
+                limit = entry["ceiling"]
+    return limit, used
+
+
+def converging(task: Path, number: int, plan: str, commands: list[str]) -> bool:
+    """Whether round `number` failed on strictly fewer criteria than the round before.
+
+    Strictly fewer means a proper subset: every failure of round `number` also failed
+    in round `number - 1`, and at least one of those is fixed. Equal sets are the
+    no-progress stop, which no grant overrides.
+    """
+    if number < 2:
+        return False
+    try:
+        verdict, current = review(task, number, plan, commands)
+        if verdict != "CHANGES_REQUESTED":
+            return False
+        return current < review(task, number - 1, plan, commands)[1]
+    except Refusal:
+        return False
+
+
+def policy_round(
+    task: Path,
+    entries: list[dict],
+    event: dict,
+    loaded: dict,
+    plan: str,
+    commands: list[str],
+    limit: int,
+    used: int,
+    new_round: int,
+) -> dict | None:
+    """A bounded policy grant of one more round at the cap, recorded like a user grant."""
+    if (
+        used >= loaded["values"].get("auto_extra_rounds", 0)
+        or new_round != limit + 1
+        or not converging(task, limit, plan, commands)
+    ):
+        return None
+    grant = dict(
+        event,
+        action="grant",
+        source="policy",
+        ceiling=limit + 1,
+        allowed=True,
+        reason="allowed: failing set shrank at the round cap (auto_extra_rounds)",
+    )
+    grant.pop("authorization", None)
+    return grant
 
 
 def run_context(
@@ -871,20 +1179,7 @@ def authorization_request(
         entries = log_entries(task)
         token = digest(plan.encode("utf-8"))
         identity = resolved_attempt(text, state, task, entries)
-        limit = max(
-            [
-                loaded["values"]["max_rounds"],
-                *[
-                    e["ceiling"]
-                    for e in entries
-                    if e["allowed"]
-                    and e["action"] == "grant"
-                    and e["source"] == "user"
-                    and e["attempt"] == identity
-                    and e["plan"] == token
-                ],
-            ]
-        )
+        limit = round_limit(entries, identity, token, loaded)[0]
         if action == "approve":
             if (
                 state["phase"] not in ("planned", "approved")
@@ -935,7 +1230,7 @@ def decide(
         return {"allowed": True, "reason": "legacy"}
     try:
         with locked(task):
-            entries = gate_log_or_inbox(task)
+            entries = gate_log_or_inbox(task, loaded)
             event = {
                 "schema": SCHEMA,
                 "task": task.name,
@@ -955,6 +1250,7 @@ def decide(
                 "ceiling": ceiling if type(ceiling) is int and ceiling >= 0 else 0,
             }
             result_text = None
+            policy_grant = None
             try:
                 text, state = status(task)
                 before = {k: state[k] for k in ("phase", "round")}
@@ -969,22 +1265,19 @@ def decide(
                 plan = read(task / "plan.md")
                 event["plan"] = digest(plan.encode("utf-8"))
                 validated = role_contracts.validate_plan(plan)
-                if not validated.ok or validated.blocked:
+                if action != "replan" and (not validated.ok or validated.blocked):
                     raise Refusal("invalid or blocked plan")
                 commands = validated.commands
                 if source not in ("user", "policy", "--auto"):
                     raise Refusal("invalid authorization source")
-                limit = loaded["values"]["max_rounds"]
-                for entry in entries:
-                    if (
-                        entry["action"] == "grant"
-                        and entry["allowed"]
-                        and entry["source"] == "user"
-                        and entry["attempt"] == event["attempt"]
-                        and entry["plan"] == event["plan"]
-                    ):
-                        limit = max(limit, entry["ceiling"])
-                if action in ("approve", "grant"):
+                limit, policy_used = round_limit(
+                    entries, event["attempt"], event["plan"], loaded
+                )
+                if action == "replan":
+                    result_text = replan(
+                        task, text, state, entries, event, loaded, validated, message
+                    )
+                elif action in ("approve", "grant"):
                     if action == "grant":
                         if (
                             source != "user"
@@ -1004,6 +1297,17 @@ def decide(
                         )["allowed"]
                     ):
                         raise Refusal("approval gate: policy requires human approval")
+                    elif source != "user" and any(
+                        e["allowed"]
+                        and e["action"] == "replan"
+                        and e["attempt"] == event["attempt"]
+                        and e["plan"] == event["plan"]
+                        for e in entries
+                    ):
+                        raise Refusal(
+                            "approval gate: a re-plan returned the plan it replaced; "
+                            "a human decides"
+                        )
                     if action == "approve":
                         if (
                             state["phase"] not in ("planned", "approved")
@@ -1052,7 +1356,20 @@ def decide(
                         authorize(entries, event, loaded, task)
                         checks(task, 0, commands)
                         if new_round > limit:
-                            raise Refusal("round cap")
+                            policy_grant = policy_round(
+                                task,
+                                entries,
+                                event,
+                                loaded,
+                                plan,
+                                commands,
+                                limit,
+                                policy_used,
+                                new_round,
+                            )
+                            if policy_grant is None:
+                                raise Refusal("round cap")
+                            limit = policy_grant["ceiling"]
                         if new_round > 1:
                             reason = stopped(task, new_round - 1, plan, commands, limit)
                             if reason:
@@ -1109,7 +1426,7 @@ def decide(
                             raise Refusal("escalation requires a mandatory stop")
                     elif target == "blocked":
                         if not re.search(
-                            r"^BLOCKED: \S", text.split("\n## Log\n")[1], re.MULTILINE
+                            r"^BLOCKED: \S", current_log(text), re.MULTILINE
                         ):
                             raise Refusal(
                                 "blocked requires implementer evidence of a wrong plan"
@@ -1219,6 +1536,14 @@ def decide(
                 event.pop("rebase", None)
                 event["reason"] = str(exc)
                 event["after"] = event["before"]
+                policy_grant = None
+            if policy_grant is not None:
+                append(task, policy_grant)
+                result_text = history_line(
+                    result_text,
+                    f"grant — ceiling {policy_grant['ceiling']}; source policy "
+                    "(failing set shrank)",
+                )
             append(task, event)
             if not event["allowed"]:
                 raise Refusal(event["reason"])
@@ -1227,6 +1552,8 @@ def decide(
             if action == "approve":
                 inbox.resolve_quietly(task.parent, task.name, "approve", "blocked")
             elif action == "grant":
+                inbox.resolve_quietly(task.parent, task.name, "grant")
+            if policy_grant is not None:
                 inbox.resolve_quietly(task.parent, task.name, "grant")
             return event
     except (OSError, policy.ConfigError) as exc:
@@ -1568,6 +1895,7 @@ def main(argv: list[str] | None = None) -> int:
             "grant",
             "recover",
             "note",
+            "replan",
             "implement",
             "prepare",
             "baseline",

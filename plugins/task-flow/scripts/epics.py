@@ -75,8 +75,10 @@ refusing; no refusal ever changes an existing file):
   state-coloured Mermaid diagram).
 - `report <root> <epic-id>`: write `report.md` — only when the epic is completed;
   partial completion is never reported as success.
-- `retry <root> <epic-id> <task-id> --authorized`: archive the task's current round
-  artifacts (`checks-*.md`, `review-*.md`, `impl-*.json`, `summary.md`) under
+- `retry <root> <epic-id> <task-id> --authorized | --policy`: archive the task's current
+  round artifacts (`checks-*.md`, `review-*.md`, `impl-*.json`, `summary.md`, and
+  `impl-*.progress.jsonl`, which is moved so the new attempt's rounds do not look
+  started) under
   `attempts/<task-id>/attempt-<k>/` before round filenames are reused, plus a
   `spend.md` snapshot of the task's spend at that moment, and record the attempt in
   History. With `--authorized` (the explicit user authorization of a round reset; never
@@ -84,7 +86,9 @@ refusing; no refusal ever changes an existing file):
   back to `approved`, round 0, one History line — so `/task-flow:task-run <task-id>`
   starts a new attempt at round 1; the previous round count is recorded in the epic's
   History, and the 3-round cap and no-progress rule apply per authorized attempt.
-  Without `--authorized` the command refuses and changes nothing. Re-running with
+  `--policy` does the same reset without a human, at most `auto_epic_retry` times per
+  task (the project policy; 0 by default), and records `authorized by policy` instead.
+  Without either flag the command refuses and changes nothing. Re-running with
   nothing new is an idempotent no-op.
 
 Spend accounting in `status`/`report` is cumulative and never double counts: the linked
@@ -138,7 +142,17 @@ IN_PROGRESS_PHASES = (
     "reviewing",
     "review-approved",
 )
-ARCHIVE_GLOBS = ("checks-*.md", "review-*.md", "impl-*.json", "summary.md")
+ARCHIVE_GLOBS = (
+    "checks-*.md",
+    "review-*.md",
+    "impl-*.json",
+    "impl-*.progress.jsonl",
+    "summary.md",
+)
+# Progress logs are moved, not copied: a progress log left in the task directory
+# would make the new attempt's round look started (models.round_in_progress).
+MOVED_GLOBS = ("impl-*.progress.jsonl",)
+POLICY_RETRY = "authorized by policy; auto_epic_retry"
 SPEND_FILENAME = "spend.md"
 RESET_PHASE = "approved"  # the resumable phase a new authorized attempt starts from
 RISK_TEXT = "unavailable (no merged risk schema)"
@@ -1578,12 +1592,60 @@ def _attempt_spend_cells(root: Path, epic: Epic, task_id: str) -> tuple[str, str
     return "unknown", "unknown"
 
 
+def _status_text(root: Path, task_id: str) -> str:
+    status = work_dir(root) / task_id / "status.md"
+    return decode_utf8(status.read_bytes(), str(status))
+
+
+def _policy_retry_refusal(root: Path, task_id: str) -> str | None:
+    """Why policy may not retry this member: a no-progress stop, or unreadable rounds.
+
+    A `blocked` member stopped on the implementer's BLOCKED, never on no progress.
+    """
+    import phase_gate
+    import role_contracts
+
+    task = work_dir(root) / task_id
+    try:
+        if status_phase(root, task_id) == "blocked":
+            return None
+        number = int(_status_field(root, task_id, "round"))
+        if number < 2:
+            return None
+        plan = phase_gate.read(task / "plan.md")
+        commands = role_contracts.validate_plan(plan).commands
+        if (
+            phase_gate.stopped(task, number, plan, commands, number + 1)
+            == "no progress"
+        ):
+            return "stopped on no progress"
+        return None
+    except (ValueError, OSError, EpicError):
+        return "round evidence unreadable"
+
+
+def _policy_retries_allowed(root: Path) -> int:
+    """The project's `auto_epic_retry` count; 0 without a readable policy."""
+    import policy
+
+    try:
+        loaded = policy.load(root, Path.home())
+    except policy.ConfigError as error:
+        raise EpicError(f"policy: {error}") from error
+    if loaded["mode"] == "legacy":
+        return 0
+    return loaded["values"]["auto_epic_retry"]
+
+
 def cmd_retry(args: argparse.Namespace) -> str:
     root = Path(args.root)
     epic = load_epic(root, args.epic_id)
     if epic.row_of(args.task_id) is None:
         raise EpicError(f"{args.task_id} is not a row of epic {args.epic_id!r}")
-    if not args.authorized:
+    by_policy = bool(getattr(args, "policy", False))
+    if args.authorized and by_policy:
+        raise EpicError("pass --authorized or --policy, not both")
+    if not args.authorized and not by_policy:
         raise EpicError(
             f"retrying {args.task_id} resets its round count; that needs your explicit "
             "authorization (--authorized). --auto does not authorize a reset. "
@@ -1602,7 +1664,15 @@ def cmd_retry(args: argparse.Namespace) -> str:
     if existing:
         newest = existing[-1]
         archived = sorted(
-            p for p in newest.iterdir() if p.is_file() and p.name != SPEND_FILENAME
+            p
+            for p in newest.iterdir()
+            if p.is_file()
+            and p.name != SPEND_FILENAME
+            # A moved progress log stays in the archive only.
+            and not (
+                any(p.match(pattern) for pattern in MOVED_GLOBS)
+                and not (source / p.name).exists()
+            )
         )
         if [p.name for p in archived] == [p.name for p in artifacts] and all(
             a.read_bytes() == b.read_bytes() for a, b in zip(archived, artifacts)
@@ -1616,12 +1686,30 @@ def cmd_retry(args: argparse.Namespace) -> str:
         raise EpicError(
             f"{args.task_id} has not failed (phase {phase!r}); there is nothing to retry"
         )
+    if by_policy:
+        allowance = _policy_retries_allowed(root)
+        used = _status_text(root, args.task_id).count(POLICY_RETRY)
+        if used >= allowance:
+            raise EpicError(
+                f"auto_epic_retry allows {allowance} automatic retr"
+                f"{'y' if allowance == 1 else 'ies'} of {args.task_id}; {used} used. "
+                "Park it in the inbox for the user. Nothing was changed."
+            )
+        reason = _policy_retry_refusal(root, args.task_id)
+        if reason:
+            raise EpicError(
+                f"{args.task_id}: {reason}; only the user may retry it "
+                "(--authorized). Nothing was changed."
+            )
     previous_round = _status_field(root, args.task_id, "round")
     number = len(existing) + 1
     dest = attempts_root / f"attempt-{number}"
     dest.mkdir(parents=True, exist_ok=True)
     for artifact in artifacts:
         shutil.copy2(artifact, dest / artifact.name)
+    for artifact in artifacts:
+        if any(artifact.match(pattern) for pattern in MOVED_GLOBS):
+            artifact.unlink()
     spend_tokens, spend_usd = _attempt_spend_cells(root, epic, args.task_id)
     atomic_write(
         dest / SPEND_FILENAME,
@@ -1629,16 +1717,21 @@ def cmd_retry(args: argparse.Namespace) -> str:
         f"- tokens: {spend_tokens}\n"
         f"- external USD: {spend_usd}\n",
     )
+    authority = (
+        f"({POLICY_RETRY})"
+        if by_policy
+        else "(authorized by the user; --auto never authorizes)"
+    )
     reset_task_status(
         root,
         args.task_id,
-        f"round reset to 0 for attempt {number} of epic {args.epic_id} "
-        "(authorized by the user; --auto never authorizes)",
+        f"round reset to 0 for attempt {number} of epic {args.epic_id} {authority}",
     )
     epic.history.append(
         f"- {now_stamp()} retry {args.task_id} — attempt {number} archived "
         f"({len(artifacts)} file(s) plus the spend snapshot); round {previous_round} "
-        "reset to 0 for the new attempt (authorized by the user)"
+        "reset to 0 for the new attempt "
+        + ("(authorized by policy)" if by_policy else "(authorized by the user)")
     )
     save(root, epic)
     import inbox
@@ -1725,6 +1818,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--authorized",
         action="store_true",
         help="explicit user authorization of the round reset (--auto never passes it)",
+    )
+    retry.add_argument(
+        "--policy",
+        action="store_true",
+        help="automatic reset bounded by the project policy's auto_epic_retry count",
     )
     retry.set_defaults(func=cmd_retry)
 
