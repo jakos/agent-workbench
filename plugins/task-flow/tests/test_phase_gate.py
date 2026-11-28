@@ -86,7 +86,12 @@ class GateFixture(unittest.TestCase):
         self.home = self.root / "home"
         self.home.mkdir()
         environment = patch.dict(
-            os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}
+            os.environ,
+            {
+                "HOME": str(self.home),
+                "USERPROFILE": str(self.home),
+                "TASK_FLOW_WITNESS_DIR": str(self.root / "witnesses"),
+            },
         )
         environment.start()
         self.addCleanup(environment.stop)
@@ -253,7 +258,7 @@ class WitnessStorageTest(GateFixture):
             )
         self.assertFalse(witness.location(self.task, "approve").exists())
         self.assertEqual(
-            list((self.task.parent / witness.DIRECTORY).glob(".witness-*")), []
+            list(witness.location(self.task, "approve").parent.glob(".witness-*")), []
         )
 
     def test_malformed_and_duplicate_storage_refuses(self) -> None:
@@ -323,7 +328,7 @@ class WitnessGateTest(GateFixture):
             self.call("grant", source="user", ceiling=5)
         granted = self.call("grant", source="user", ceiling=4)
         self.assertEqual(granted["authorization"]["channel"], "user-prompt")
-        stored = list((self.task.parent / witness.DIRECTORY).glob("consumed-*"))
+        stored = list(witness.location(self.task, "grant").parent.glob("consumed-*"))
         audit = (self.task / "gates.jsonl").read_text(encoding="utf-8")
         for path in stored:
             self.assertNotIn(json.loads(path.read_bytes())["nonce"], audit)
@@ -527,8 +532,8 @@ class WitnessGateTest(GateFixture):
     def test_relative_witness_mutations_refuse_without_policy(self) -> None:
         self.config.unlink()
         (self.project / ".git").mkdir()
-        reserved = self.project / ".work" / ".approval-witnesses"
-        reserved.mkdir()
+        reserved = witness.location(self.task, "approve").parent
+        reserved.mkdir(parents=True)
         for agent in (None, "task-flow:implementer", "task-flow:reviewer"):
             payload = {"cwd": str(reserved), "agent_type": agent}
             for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
@@ -610,7 +615,7 @@ class WitnessGateTest(GateFixture):
                     self.assertIn("unrecognized arguments: --terminal", result.stderr)
                     self.assertEqual(result.stdout, "")
             self.assertFalse(witness.location(self.task, action).exists())
-        self.assertFalse((self.task.parent / witness.DIRECTORY).exists())
+        self.assertFalse(witness.location(self.task, "approve").parent.exists())
         self.assertEqual(
             ((self.task / "status.md").read_bytes(), audit.read_bytes()), before
         )
@@ -746,7 +751,7 @@ class WitnessGateTest(GateFixture):
             if not accepted:
                 self.assertEqual(audit.read_bytes(), original)
             self.assertEqual(recovery.called, accepted)
-        self.assertFalse((self.task.parent / witness.DIRECTORY).exists())
+        self.assertFalse(witness.location(self.task, "approve").parent.exists())
         self.assertIn(
             "audit recovery",
             gate.hook(

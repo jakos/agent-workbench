@@ -319,8 +319,9 @@ If the prompt hook is unavailable, there is no human approval or grant fallback.
 Existing `--auto`/policy approval may proceed only where policy permits; it never
 grants extra rounds or bypasses stop rules.
 See orchestration → Policy for full commands and partial-write recovery.
-Repository-root `.work/.approval-witnesses/`, including temporary, lock and consumed
-files, is reserved for trusted authorization code; model tools must never mutate it.
+The witness root `~/.claude/task-flow/approval-witnesses/` (outside the repository), including
+temporary, lock and consumed files, is reserved for trusted authorization code; model
+tools must never mutate it.
 
 When the delivered policy reader reports configured mode, `scripts/phase_gate.py`
 owns phase/round/approval transitions. Follow orchestration.md's enforced-transition

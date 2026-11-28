@@ -5,8 +5,11 @@
 """Private, action-bound authorization evidence. Callers hold the task gate lock.
 
 This is a hook/tool boundary for a private session, not an OS security boundary.
-The entire repository-root storage directory, including temporary and consumed files,
-is reserved for trusted user-prompt hooks.
+Witnesses live outside every repository, under the witness root
+(`$TASK_FLOW_WITNESS_DIR`, else `~/.claude/task-flow/approval-witnesses`), in one directory per
+repository named by the first 16 hex digits of the hash of its resolved root. The
+entire witness root, including temporary, lock and consumed files, is reserved for
+trusted user-prompt hooks.
 """
 
 import hashlib
@@ -21,7 +24,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 SCHEMA = "approval-witness/1"
+# Legacy in-repository directory name (`.work/.approval-witnesses/`). Nothing reads
+# or writes it any more: pending witnesses live VALID_SECONDS, so it is ignored.
 DIRECTORY = ".approval-witnesses"
+ROOT_VARIABLE = "TASK_FLOW_WITNESS_DIR"
 VALID_SECONDS = 300
 
 
@@ -33,13 +39,28 @@ def repository(project: Path) -> str:
     return hashlib.sha256(os.path.normcase(str(project.resolve())).encode()).hexdigest()
 
 
+def root() -> Path:
+    """The witness root: an absolute `$TASK_FLOW_WITNESS_DIR`, else under the home.
+
+    A relative value is ignored: hook and consumer run with different working
+    directories and would otherwise disagree about the root.
+    """
+    configured = os.environ.get(ROOT_VARIABLE, "")
+    if configured and Path(configured).is_absolute():
+        return Path(os.path.abspath(configured))
+    return Path(
+        os.path.abspath(Path.home() / ".claude" / "task-flow" / "approval-witnesses")
+    )
+
+
 def location(task: Path, action: str) -> Path:
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", task.name) or action not in (
         "approve",
         "grant",
     ):
         raise Refusal("invalid witness task or action")
-    return task.parent / DIRECTORY / f"{task.name}-{action}.json"
+    project = task.parent.parent
+    return root() / repository(project)[:16] / f"{task.name}-{action}.json"
 
 
 def unique_object(pairs: list[tuple[str, object]]) -> dict:
@@ -55,7 +76,7 @@ def unique_object(pairs: list[tuple[str, object]]) -> dict:
 def locked(task: Path) -> Iterator[None]:
     """Keep the shared lock inode in protected storage, including after crashes."""
     directory = location(task, "approve").parent
-    directory.mkdir(exist_ok=True)
+    directory.mkdir(parents=True, exist_ok=True)
     with (directory / f".lock-{task.name}").open("a+b") as handle:
         handle.seek(0)
         if os.name == "nt":
@@ -166,7 +187,7 @@ def issue(
     )
     with locked(task):
         path = location(task, action)
-        path.parent.mkdir(exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         fd, name = tempfile.mkstemp(prefix=".witness-", dir=path.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:

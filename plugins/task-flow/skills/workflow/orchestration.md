@@ -77,9 +77,14 @@ It requires a nonempty issuing session; the audit records only the `user-prompt`
 channel and an irreversible reference, never the prompt or reusable nonce.
 Historical `terminal` authorization audit records remain readable with their existing
 meaning; terminal-channel witness files cannot authorize new approvals or grants.
-The entire repository-root `.work/.approval-witnesses/` directory is reserved,
-including temporary and consumed files. Never create, edit, replace or delete it
-through model tools. Main-session and agent guards run before role-specific returns.
+Witnesses live outside the repository, in the witness root
+`~/.claude/task-flow/approval-witnesses/` (or an absolute `$TASK_FLOW_WITNESS_DIR`),
+one directory per repository. The entire witness root is reserved, including
+temporary, lock and consumed files. Never create, edit, replace or delete it, or
+`~/.claude` and `~/.claude/task-flow` above it, through model tools, and never assign
+`TASK_FLOW_WITNESS_DIR`, `HOME` or `USERPROFILE` in a model command. Operands inside a
+repository never resolve there, so ordinary commands on `.`, `.work` or a glob are
+not refused. Main-session and agent guards run before role-specific returns.
 This protects supported tool surfaces for private single-user sessions with hooks
 enabled; it is not a sandbox against arbitrary adversarial code execution.
 
@@ -145,7 +150,7 @@ round-zero task. Record OS/runtime, exact command, observed transition and refus
 evidence for: `/task-flow:task-approve <task-id>` once (approved, user source),
 `/task-flow:task-grant <task-id> 4` (ceiling 4), a bare consumer replay (refused),
 an edit to the plan after prompt issuance but before consumption (refused), and a
-model-side Write to `.work/.approval-witnesses/` (denied). Use a fresh prompt after
+model-side Write to `~/.claude/task-flow/approval-witnesses/` (denied). Use a fresh prompt after
 each intended refusal. Fixture tests do not establish real slash-command hook behavior.
 
 Before **any** finish side effect (including SDLC refresh, record generation,
