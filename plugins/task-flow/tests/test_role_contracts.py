@@ -744,6 +744,40 @@ class ReviewContractTest(unittest.TestCase):
                     text, round_number=1, commands=["python test_feature.py"]
                 )
 
+    def test_unparsed_baseline_failure_is_pre_existing(self) -> None:
+        commands = ["python test_feature.py"]
+        for detail in ("", "exit status 1\n"):
+            with self.subTest(detail=detail):
+                baseline = role_contracts.parse_checks(
+                    checks_fixture(0, "FAIL", detail),
+                    round_number=0,
+                    commands=commands,
+                )
+                key = ("python", "test_feature.py")
+                self.assertEqual(
+                    baseline.failures[key], {role_contracts.UNPARSED_BASELINE}
+                )
+                # A later round that passes needs nothing more.
+                self.assertTrue(self.verdict(VALID_REVIEW, self.checks(), baseline))
+                # A later round that still fails lists it as pre-existing.
+                failure = self.checks("FAIL")
+                self.assertEqual(
+                    role_contracts.classify_checks(failure, baseline), ({key}, set())
+                )
+                review = VALID_REVIEW.replace(
+                    "## Pre-existing failures\nnone",
+                    "## Pre-existing failures\npython test_feature.py: "
+                    "unparsed baseline failure in checks-0",
+                )
+                self.assertTrue(self.verdict(review, failure, baseline))
+        # A round after the baseline still needs parseable failure detail.
+        with self.assertRaises(ValueError):
+            role_contracts.parse_checks(
+                checks_fixture(1, "FAIL", "exit status 1\n"),
+                round_number=1,
+                commands=commands,
+            )
+
     def test_checker_rendered_commands_and_malformed_evidence(self) -> None:
         lint = self.checks("FAIL", evidence="src/x.py:2:1: F401 unused import")
         baseline_lint = self.checks("FAIL", 0, "src/x.py:2:1: F401 unused import")

@@ -1162,6 +1162,28 @@ class ReadRolesTest(Base):
             self.assertEqual(self.execute(args, [self.review])[0], 0)
         self.assertTrue(any("matches" in str(call) for call in log.call_args_list))
 
+    def test_unparsed_baseline_failure_builds_review_input(self) -> None:
+        repo, args = self.reviewer_repo()
+        # The baseline failed as expected (the new test file did not exist yet) and
+        # its failure section has no parseable detail.
+        (repo.task / "checks-0.md").write_text(
+            self.checks(0, "FAIL", "exit status 1"), encoding="utf-8"
+        )
+        (repo.task / "checks-1.md").write_text(self.checks(1, "FAIL"), encoding="utf-8")
+        review = self.review.replace(
+            "## Pre-existing failures\nnone",
+            "## Pre-existing failures\npython test_feature.py: unparsed baseline "
+            "failure in checks-0",
+        )
+        code, calls = self.execute(args, [review])
+        self.assertEqual((code, len(calls)), (0, 1))
+        prompt = json.dumps(json.loads(calls[0].data))
+        self.assertIn("checks-0.md", prompt)
+        self.assertIn("exit status 1", prompt)
+        self.assertEqual(
+            (repo.task / "review-1.md").read_text(encoding="utf-8"), review
+        )
+
     def test_oversized_review_diff_is_compacted_before_refusal(self) -> None:
         changed = "@@ -1,0 +2 @@\n+    return value + 1\n"
         context = " unchanged context line\n" * (role_run.MAX_REQUIRED_INPUT // 20)
