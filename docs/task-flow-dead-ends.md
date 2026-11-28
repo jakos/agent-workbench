@@ -87,10 +87,10 @@ task, and no enforcement is loosened by this page.
 
 ### DE07: Implementer cannot write its Log line
 - Incident: 7
-- Enforced at: `plugins/task-flow/agents/implementer.md:30`, `plugins/task-flow/scripts/phase_gate.py:1781`, `plugins/task-flow/scripts/phase_gate.py:1553`, `plugins/task-flow/scripts/phase_gate.py:1528`
+- Enforced at: `plugins/task-flow/agents/implementer.md:13`, `plugins/task-flow/scripts/phase_gate.py:1781`, `plugins/task-flow/scripts/phase_gate.py:1553`, `plugins/task-flow/scripts/phase_gate.py:1528`
 - How it blocks: the implementer is told to append to `status.md`, but the hook refuses every Edit or Write of a task's `status.md` as a direct status mutation; the orchestrator records the line with `phase_gate.py note`, which calls `authorize` and so works only after approval; the `blocked` transition needs a `BLOCKED:` line in the Log, which only that relay can write.
-- Automatic run: partly — the orchestrator relays the line through `note` after approval; a subagent that follows its instructions literally is refused, and a relay before approval is impossible.
-- Remedy: change the Claude implementer contract to return its Log or `BLOCKED:` line in the final report (as `implement.py` already writes them for external rounds) and let the orchestrator record it through `note`; keep direct writes of `status.md` refused.
+- Automatic run: yes — fixed in 0.20.0; the Claude implementer returns its `Log:` and `BLOCKED:` lines in its final report, and the orchestrator records them through `phase_gate.py note`, as `implement.py` does for external rounds.
+- Remedy: done in 0.20.0; direct writes of `status.md` stay refused.
 - Follow-up: implementer-log-channel
 
 ### DE08: Implementer routing pin refuses after a configuration change
@@ -252,13 +252,14 @@ contracts decide whether a round can complete without a human message.
 Make hook start-up reliable (DE19): warm uv's cache from `task-doctor` and report hook
 latency. DE01 and the merged PreToolUse process are done in 0.19.0. Must not loosen:
 every write, deletion or replacement of the witness root
-(`~/.claude/task-flow/approval-witnesses/`) and its near ancestors, and every write
-form of a task's `status.md`, stays refused; `onFailure: block` stays.
+(`~/.claude/task-flow/approval-witnesses/`) and its near ancestors stays refused, Edit
+and Write of a task's `status.md` stay refused (a shell edit is detected at the next
+transition since 0.20.0); `onFailure: block` stays.
 
 ### implementer-log-channel
 
-Return the Claude implementer's Log and `BLOCKED:` lines in its report and record them
-through `phase_gate.py note` (DE07). Must not loosen: agents still cannot write
+Done in 0.20.0. Return the Claude implementer's Log and `BLOCKED:` lines in its report and
+record them through `phase_gate.py note` (DE07). Must not loosen: agents still cannot write
 `status.md`, and `note` still requires the current plan approval.
 
 ### gate-isolation-backend

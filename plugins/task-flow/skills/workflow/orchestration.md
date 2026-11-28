@@ -489,7 +489,10 @@ steps 1-3 again; step 2 reuses an existing worktree or branch and never re-creat
      run subagent `task-flow:implementer` with the paths, and for n > 1 the path of
      `review-<n-1>.md`, passing the entry's `model` as the subagent call's `model`
      argument when it is not null and its `effort` as the `effort` argument when it is
-     not null, exactly as today otherwise.
+     not null, exactly as today otherwise. The subagent never writes `status.md`: record
+     each `Log: <line>` of its final report as `<line>`, and its `BLOCKED: <reason>` line
+     as is, with `phase_gate.py note --message` (legacy repositories append them under
+     `## Log`).
    - (d) Kind `profile`: the entry's `value` is the profile name. From the repository
      root, in the background
      (the round can outlast the Bash tool's foreground limit), run
@@ -516,7 +519,7 @@ steps 1-3 again; step 2 reuses an existing worktree or branch and never re-creat
      time, never inferred from `models.toml` at finish; an unavailable model stays
      `unknown`. External rounds already get their `impl-<n>.json` from `implement.py`.
      Without the config, nothing is written.
-4. If the implementer appended `BLOCKED:` to the Log: phase `blocked`, show the problem,
+4. If the implementer reported `BLOCKED:` (now in the Log): phase `blocked`, show the problem,
    try `auto_replan` (Bounded automatic recovery); otherwise write a `blocked` inbox
    item that quotes the `BLOCKED:` line, and end this task's run.
 

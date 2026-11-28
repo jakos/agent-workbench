@@ -147,7 +147,7 @@ The planner writes exactly these headings, in this order:
 ## Verification commands
 ## Project rules
 ## Out of scope
-## Known limits            (optional)
+## Known limits (optional)
 ## Risks / open questions
 ```
 
@@ -165,12 +165,7 @@ The planner writes exactly these headings, in this order:
   the list: gates.py runs no profile defaults.
 - **Project rules**: the parts of `.claude/task-flow.md` that apply — architecture rules,
   forbidden paths. Copied here so later agents never need to re-read the config.
-- **Known limits** (optional): the platforms, cases or conditions the criteria do not
-  cover. A criterion that makes a universal claim (all, every, never, whole, guarantee,
-  any platform) names its limits here or narrows the claim. `role_contracts.py` warns
-  when such a claim has no Known limits section; the warning never refuses the plan.
-  The reviewer judges against these limits: a gap inside a stated limit is a
-  `suggestion`, not `blocking`, unless it breaks a stated criterion.
+- **Known limits** (optional): what a universal criterion does not cover.
 - **Risks / open questions**: if any question blocks planning, the first line is
   `BLOCKED: yes` and the plan stops there.
 
@@ -355,11 +350,9 @@ stops cannot be overridden by an extra-round grant.
   judgment. An empty set (blocking findings only) never triggers it.
 - After round 3 without `APPROVED`, or on no progress: stop, write `summary.md` with the
   stop reason (for no progress, also the repeated failing set), what passed, what still fails and why, and write an inbox item. Never
-  start a 4th round on your own: only a user grant, or the gate's own policy grant
-  under `auto_extra_rounds` when the failing set shrank, raises the cap.
-- An implementer that finds the plan wrong stops and appends `BLOCKED: <problem>` to
-  `status.md`. The orchestrator re-plans only through the gate's bounded `replan`
-  under `auto_replan`; otherwise it writes an inbox item for the human.
+  start a 4th round on your own; only a grant raises the cap.
+- An implementer that finds the plan wrong reports `BLOCKED: <problem>`; the
+  orchestrator logs it, then re-plans (`auto_replan`) or writes an inbox item.
 
 ### Stops
 

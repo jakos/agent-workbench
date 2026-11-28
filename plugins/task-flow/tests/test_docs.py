@@ -250,6 +250,18 @@ class DocumentationTest(unittest.TestCase):
         self.assertIn("`Enforcement paths:`", planner)
         self.assertIn("enforcement change; do it\n   outside task-flow", planner)
 
+    def test_implementer_reports_log_lines_instead_of_writing_status(self) -> None:
+        plugin = ROOT / "plugins/task-flow"
+        agent = (plugin / "agents/implementer.md").read_text(encoding="utf-8")
+        self.assertIn("Never write `status.md`", agent)
+        self.assertNotIn("Append to `status.md", agent)
+        self.assertIn("`Log: round <n> implementer: <files changed>`", agent)
+        self.assertIn("report `BLOCKED: <what and why>`", agent)
+        orchestration = (plugin / "skills/workflow/orchestration.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("each `Log: <line>` of its final report", orchestration)
+
     def test_session_authorization_skills_and_navigation(self) -> None:
         plugin = ROOT / "plugins" / "task-flow"
         for name in ("task-approve", "task-grant"):
