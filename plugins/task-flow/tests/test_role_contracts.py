@@ -180,6 +180,70 @@ class ValidPlanTest(unittest.TestCase):
         self.assertTrue(verdict.ok, verdict.reasons)
 
 
+class KnownLimitsTest(unittest.TestCase):
+    """Universal claims warn without `## Known limits`; they never refuse a plan."""
+
+    UNIVERSAL = VALID_PLAN.replace(
+        "AC1: The new behaviour is covered.",
+        "AC1: The whole process tree is ended on every platform.",
+    )
+    LIMITS = (
+        "## Known limits\n- POSIX descendants that escape the group are reported.\n"
+    )
+
+    def test_universal_claim_without_limits_warns_and_stays_valid(self):
+        verdict = role_contracts.validate_plan(self.UNIVERSAL)
+        self.assertTrue(verdict.ok, verdict.reasons)
+        self.assertEqual(len(verdict.warnings), 1)
+        self.assertIn("AC1 claims 'whole'", verdict.warnings[0])
+        self.assertIn("## Known limits", verdict.warnings[0])
+
+    def test_no_warning_when_known_limits_present(self):
+        text = self.UNIVERSAL.replace(
+            "## Risks / open questions", self.LIMITS + "## Risks / open questions"
+        )
+        verdict = role_contracts.validate_plan(text)
+        self.assertTrue(verdict.ok, verdict.reasons)
+        self.assertEqual(verdict.warnings, [])
+
+    def test_no_warning_for_narrow_claims_or_verify_text(self):
+        text = VALID_PLAN.replace(
+            "AC2: Docs name the key. Verify: manual: read docs/x.md",
+            "AC2: Docs name the key. Verify: uv run --script tests/test_all.py",
+        )
+        self.assertEqual(role_contracts.validate_plan(text).warnings, [])
+
+    def test_known_limits_must_sit_before_risks(self):
+        misplaced = self.UNIVERSAL.replace(
+            "## Project rules", self.LIMITS + "## Project rules"
+        )
+        verdict = role_contracts.validate_plan(misplaced)
+        self.assertFalse(verdict.ok)
+        self.assertIn("exact order", verdict.reasons[0])
+        twice = self.UNIVERSAL.replace(
+            "## Risks / open questions",
+            self.LIMITS + self.LIMITS + "## Risks / open questions",
+        )
+        self.assertFalse(role_contracts.validate_plan(twice).ok)
+
+    def test_runner_adds_warnings_only_to_a_repair_request(self):
+        import role_run
+
+        class Ctx:
+            role = "planner"
+            gate_commands = None
+            stack = None
+
+        ok, _blocked, reasons = role_run.validate(self.UNIVERSAL, Ctx())
+        self.assertTrue(ok)
+        self.assertEqual(reasons, [])
+        broken = self.UNIVERSAL.replace("## Goal\nDo the thing.\n", "## Goal\n")
+        ok, _blocked, reasons = role_run.validate(broken, Ctx())
+        self.assertFalse(ok)
+        self.assertIn("## Goal is empty", reasons)
+        self.assertTrue(any(r.startswith("warning: AC1 claims") for r in reasons))
+
+
 class StructureTest(unittest.TestCase):
     def test_missing_and_duplicate_sections(self):
         missing = VALID_PLAN.replace("## Out of scope\nNothing else.\n", "")

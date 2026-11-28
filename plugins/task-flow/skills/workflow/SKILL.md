@@ -147,6 +147,7 @@ The planner writes exactly these headings, in this order:
 ## Verification commands
 ## Project rules
 ## Out of scope
+## Known limits            (optional)
 ## Risks / open questions
 ```
 
@@ -164,6 +165,12 @@ The planner writes exactly these headings, in this order:
   the list: gates.py runs no profile defaults.
 - **Project rules**: the parts of `.claude/task-flow.md` that apply — architecture rules,
   forbidden paths. Copied here so later agents never need to re-read the config.
+- **Known limits** (optional): the platforms, cases or conditions the criteria do not
+  cover. A criterion that makes a universal claim (all, every, never, whole, guarantee,
+  any platform) names its limits here or narrows the claim. `role_contracts.py` warns
+  when such a claim has no Known limits section; the warning never refuses the plan.
+  The reviewer judges against these limits: a gap inside a stated limit is a
+  `suggestion`, not `blocking`, unless it breaks a stated criterion.
 - **Risks / open questions**: if any question blocks planning, the first line is
   `BLOCKED: yes` and the plan stops there.
 

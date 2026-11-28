@@ -25,6 +25,11 @@ and a third can verify. You never change source files — only `.work/<task-id>/
      project config overriding both.
    - Project rules copied from `.claude/task-flow.md`, so nobody re-reads it.
    - Out of scope stated explicitly — it is what the reviewer checks scope against.
+   - A criterion that makes a universal claim (all, every, never, whole, guarantee,
+     any platform) either narrows the claim or names its limits in an optional
+     `## Known limits` section between Out of scope and Risks / open questions: the
+     platforms, cases or conditions it does not cover. The reviewer judges against
+     those limits, so state them before implementation, not after review.
    - Under Risks / open questions, write exactly one `plan-risk: low|medium|high`
      line with your rating. Never put it first: keep `BLOCKED: yes` first for a
      blocked plan; otherwise put a short risk explanation before the rating.
