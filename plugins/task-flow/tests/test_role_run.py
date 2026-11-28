@@ -1162,6 +1162,68 @@ class ReadRolesTest(Base):
             self.assertEqual(self.execute(args, [self.review])[0], 0)
         self.assertTrue(any("matches" in str(call) for call in log.call_args_list))
 
+    def test_oversized_review_diff_is_compacted_before_refusal(self) -> None:
+        changed = "@@ -1,0 +2 @@\n+    return value + 1\n"
+        context = " unchanged context line\n" * (role_run.MAX_REQUIRED_INPUT // 20)
+        for path in ("returned", "raised"):
+            with self.subTest(path=path):
+                _repo, args = self.reviewer_repo()
+                diffs = []
+
+                def git(
+                    worktree: Path,
+                    argv: list[str],
+                    path: str = path,
+                    diffs: list = diffs,
+                ) -> str:
+                    if argv[0] == "diff" and "--name-only" not in argv:
+                        compact = "--unified=0" in argv
+                        diffs.append(compact)
+                        if compact:
+                            return "diff --git a/src/x.py b/src/x.py\n" + changed
+                        if path == "raised":
+                            raise role_run.OversizedInput("too large")
+                        return "diff --git a/src/x.py b/src/x.py\n" + context + changed
+                    return self.fake_git(worktree, argv)
+
+                calls = []
+                with (
+                    mock.patch.object(role_run, "git_input", side_effect=git),
+                    mock.patch.object(
+                        role_run.risk, "assess", return_value={"enabled": False}
+                    ),
+                    mock.patch("autopilot.inspect", return_value="thin: no\n"),
+                    patch_post(make_urlopen([api_payload(self.review)], calls)),
+                ):
+                    self.assertEqual(role_run.main(args), 0)
+                self.assertEqual(diffs, [False, True])
+                prompt = json.loads(calls[0].data)
+                text = json.dumps(prompt)
+                self.assertIn("--unified=0", text)
+                self.assertIn("+    return value + 1", text)
+                self.assertIn("full touched file: src/x.py", text)
+                self.assertIn("def feature", text)
+                self.assertNotIn("unchanged context line", text)
+
+    def test_review_still_refused_when_compact_diff_is_too_large(self) -> None:
+        _repo, args = self.reviewer_repo()
+        huge = "+changed line\n" * (role_run.MAX_REQUIRED_INPUT // 10)
+
+        def git(worktree: Path, argv: list[str]) -> str:
+            if argv[0] == "diff" and "--name-only" not in argv:
+                return "diff --git a/src/x.py b/src/x.py\n" + huge
+            return self.fake_git(worktree, argv)
+
+        calls = []
+        with (
+            mock.patch.object(role_run, "git_input", side_effect=git),
+            mock.patch.object(role_run.risk, "assess", return_value={"enabled": False}),
+            mock.patch("autopilot.inspect", return_value="thin: no\n"),
+            patch_post(make_urlopen([], calls)),
+        ):
+            self.assertEqual(role_run.main(args), 2)
+        self.assertEqual(calls, [])
+
     def test_review_preflight_requires_complete_inputs(self) -> None:
         for mutation in (
             "round-zero",

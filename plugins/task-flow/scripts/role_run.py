@@ -235,8 +235,12 @@ def git_input(worktree: Path, argv: list[str]) -> str:
     except UnicodeError as exc:
         raise Refusal("required git input is not readable UTF-8") from exc
     if len(text) > MAX_REQUIRED_INPUT:
-        raise Refusal("required git input exceeds the complete-input limit")
+        raise OversizedInput("required git input exceeds the complete-input limit")
     return text
+
+
+class OversizedInput(Refusal):
+    """A required input over MAX_REQUIRED_INPUT; the caller may retry it smaller."""
 
 
 def prepare_read_role(args: argparse.Namespace) -> Context:
@@ -342,9 +346,13 @@ def prepare_read_role(args: argparse.Namespace) -> Context:
             )
         except ValueError as exc:
             raise Refusal(f"insufficient check evidence: {exc}") from exc
-        diff = git_input(
-            ctx.worktree, ["diff", "--no-ext-diff", "--no-textconv", base, "--"]
-        )
+        ctx.review_base = base
+        diff_label = "base diff"
+        try:
+            diff = review_diff(ctx.worktree, base)
+        except OversizedInput:
+            diff_label = COMPACT_DIFF
+            diff = review_diff(ctx.worktree, base, compact=True)
         touched = git_input(
             ctx.worktree, ["diff", "--name-only", "-z", base, "--"]
         ).split("\0")
@@ -362,7 +370,7 @@ def prepare_read_role(args: argparse.Namespace) -> Context:
             )
         if baseline is not None:
             ctx.inputs.append(("checks-0.md", baseline))
-        ctx.inputs.extend([("base diff", diff), ("changed files", "\n".join(paths))])
+        ctx.inputs.extend([(diff_label, diff), ("changed files", "\n".join(paths))])
         for name in paths:
             path = ctx.worktree / name
             resolved = path.resolve()
@@ -454,9 +462,36 @@ def prepare_read_role(args: argparse.Namespace) -> Context:
     if ctx.role == "reviewer":
         # Check the starting candidate now; fallbacks are checked immediately before use.
         check_independence(ctx, ctx.profile_name)
-    if len(build_prompt(ctx)) + len(build_system(ctx)) > MAX_REQUIRED_INPUT:
+    if (
+        ctx.role == "reviewer"
+        and oversized(ctx)
+        and any(name == "base diff" for name, _ in ctx.inputs)
+    ):
+        # Drop the diff's context lines once: every changed line stays, and every
+        # touched file is still included in full.
+        compact = review_diff(ctx.worktree, ctx.review_base, compact=True)
+        ctx.inputs = [
+            (COMPACT_DIFF, compact) if name == "base diff" else (name, text)
+            for name, text in ctx.inputs
+        ]
+    if oversized(ctx):
         raise Refusal("required review/backlog inputs exceed the complete-input limit")
     return ctx
+
+
+COMPACT_DIFF = "base diff (--unified=0: changed lines only, no context)"
+
+
+def oversized(ctx: Context) -> bool:
+    return len(build_prompt(ctx)) + len(build_system(ctx)) > MAX_REQUIRED_INPUT
+
+
+def review_diff(worktree: Path, base: str, *, compact: bool = False) -> str:
+    """The reviewer's base diff; `compact` drops context lines (`--unified=0`)."""
+    argv = ["diff", "--no-ext-diff", "--no-textconv"]
+    if compact:
+        argv.append("--unified=0")
+    return git_input(worktree, [*argv, base, "--"])
 
 
 def check_independence(ctx: Context, name: str) -> None:
