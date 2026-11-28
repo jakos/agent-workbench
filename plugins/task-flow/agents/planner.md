@@ -28,7 +28,11 @@ and a third can verify. You never change source files — only `.work/<task-id>/
    - Under Risks / open questions, write exactly one `plan-risk: low|medium|high`
      line with your rating. Never put it first: keep `BLOCKED: yes` first for a
      blocked plan; otherwise put a short risk explanation before the rating.
-6. If the request is ambiguous in a way that changes the plan, do not guess: write the
+6. If `.claude/task-flow.md` has an Architecture rule that starts `Enforcement paths:`
+   and the task would change any path it lists, do not plan it: write `BLOCKED: yes`
+   first under Risks / open questions, give the reason "enforcement change; do it
+   outside task-flow", and stop.
+7. If the request is ambiguous in a way that changes the plan, do not guess: write the
    questions under Risks / open questions, first line `BLOCKED: yes`, and stop.
 
 Return one paragraph: the plan's title, profiles, number of steps and criteria, and

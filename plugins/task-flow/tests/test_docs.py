@@ -230,6 +230,26 @@ class DocumentationTest(unittest.TestCase):
         for level in levels:
             self.assertIn(f'"{level}"', template)
 
+    def test_enforcement_changes_go_outside_task_flow(self) -> None:
+        project = (ROOT / ".claude/task-flow.md").read_text(encoding="utf-8")
+        rule = project.split("- Enforcement paths:", 1)[1].split("\n- ", 1)[0]
+        for path in (
+            "plugins/task-flow/hooks/",
+            "phase_gate.py",
+            "rules.py",
+            "guard.py",
+            "approval_witness.py",
+            "policy.py",
+            "role_contracts.py",
+        ):
+            self.assertIn(path, rule)
+        self.assertIn("outside task-flow", rule)
+        planner = (ROOT / "plugins/task-flow/agents/planner.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("`Enforcement paths:`", planner)
+        self.assertIn("enforcement change; do it\n   outside task-flow", planner)
+
     def test_session_authorization_skills_and_navigation(self) -> None:
         plugin = ROOT / "plugins" / "task-flow"
         for name in ("task-approve", "task-grant"):

@@ -60,6 +60,13 @@ uv run --script plugins/task-flow/tests/test_sandbox.py
   `plugins/*/.claude-plugin/plugin.json` or in `.claude-plugin/marketplace.json`, and
   do not write `CHANGELOG.md` entries. Versions and changelogs are set only by
   `/task-flow:task-release`, configured in `.claude/task-flow.release.toml`.
+- Enforcement paths: `plugins/task-flow/hooks/`,
+  `plugins/task-flow/scripts/phase_gate.py`, `plugins/task-flow/scripts/rules.py`,
+  `plugins/task-flow/scripts/guard.py`, `plugins/task-flow/scripts/approval_witness.py`,
+  `plugins/task-flow/scripts/policy.py` and `plugins/task-flow/scripts/role_contracts.py`.
+  Changes to them are made on a normal branch and pull request, outside task-flow,
+  never as task-flow tasks: the installed plugin would enforce its own rules on the
+  task that changes them.
 
 ## Publication
 
