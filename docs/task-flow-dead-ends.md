@@ -55,7 +55,7 @@ task, and no enforcement is loosened by this page.
 
 ### DE03: Plans that the implementer cannot satisfy, or with worktree-relative paths
 - Incident: 3
-- Enforced at: `plugins/task-flow/agents/planner.md:22`, `plugins/task-flow/scripts/phase_gate.py:1369`, `plugins/task-flow/scripts/phase_gate.py:1056`, `plugins/task-flow/skills/workflow/SKILL.md:360`
+- Enforced at: `plugins/task-flow/agents/planner.md:22`, `plugins/task-flow/scripts/phase_gate.py:1369`, `plugins/task-flow/scripts/phase_gate.py:1056`, `plugins/task-flow/skills/workflow/SKILL.md:354`
 - How it blocks: the planner is told only that criteria must be decidable; nothing checks that the implementer can produce the evidence or that cited paths are repository-relative, so a wrong plan reaches implementation; the implementer may only report `BLOCKED:`, which returns to the human; a plan edit changes the plan digest, so the approval found by `authorize` no longer matches and every protected action refuses until a new approval; a blocked or invalid plan makes every gate action refuse.
 - Automatic run: no — getting out needs a human edit of `task.md`, a re-plan and, under a policy that asks for human approval, a fresh `/task-flow:task-approve`.
 - Remedy: validate plan inputs mechanically before approval (no absolute or worktree-relative paths, no `manual:` verification when the task forbids manual criteria, every cited test file present or created by a step); after `BLOCKED:` let the orchestrator append the reason to `task.md` as an audited revision and re-plan, with approval still decided by policy.
@@ -79,7 +79,7 @@ task, and no enforcement is loosened by this page.
 
 ### DE06: Multi-line plan steps rejected with one reason per line
 - Incident: 6
-- Enforced at: `plugins/task-flow/scripts/role_contracts.py:267`, `plugins/task-flow/scripts/role_contracts.py:279`, `plugins/task-flow/skills/workflow/orchestration.md:368`
+- Enforced at: `plugins/task-flow/scripts/role_contracts.py:267`, `plugins/task-flow/scripts/role_contracts.py:279`, `plugins/task-flow/skills/workflow/orchestration.md:370`
 - How it blocks: before 0.19.0 `_check_steps` refused every continuation line as "not a numbered step line", while criteria already accepted indented continuations. Since 0.19.0 indented continuation lines under Steps are skipped exactly as under criteria; an unindented stray line still fails. The Claude planner route still has no automatic repair loop.
 - Automatic run: partly — indented continuations pass since 0.19.0; other plan errors from the Claude planner still need a manual repair message.
 - Remedy: indented continuations done in 0.19.0; after a Claude planner run, validate with `role_contracts.py` and give the planner one automatic repair with the reasons, as `role_run.py` does.
@@ -111,7 +111,7 @@ task, and no enforcement is loosened by this page.
 
 ### DE10: Leaked test processes lock the worktree
 - Incident: 10
-- Enforced at: `plugins/task-flow/tests/test_sandbox.py:650`, `plugins/task-flow/tests/test_sandbox.py:1017`, `plugins/task-flow/scripts/prune_task.py:81`, `plugins/task-flow/skills/workflow/orchestration.md:1033`
+- Enforced at: `plugins/task-flow/tests/test_sandbox.py:650`, `plugins/task-flow/tests/test_sandbox.py:1017`, `plugins/task-flow/scripts/prune_task.py:81`, `plugins/task-flow/skills/workflow/orchestration.md:1020`
 - How it blocks: the sandbox timeout tests start a grandchild that loops forever (writing a heartbeat file) or sleeps for ten minutes; when its parent has already exited, nothing reaps it, so `python.exe` keeps files in the worktree open for days; `git worktree remove` fails and `prune_task.py` leaves `worktree/` to the human question.
 - Automatic run: no — a human has to find and end the processes, then remove the worktree.
 - Remedy: bound every test child (exit when a sentinel file disappears or after a short deadline) and start it in a job object or process group the test kills in cleanup; let finish report the processes holding the worktree instead of failing silently.
@@ -127,7 +127,7 @@ task, and no enforcement is loosened by this page.
 
 ### DE12: The installed plugin is older than the repository
 - Incident: 12
-- Enforced at: `plugins/task-flow/hooks/hooks.json:9`, `plugins/task-flow/skills/workflow/orchestration.md:439`, `plugins/task-flow/scripts/models.py:503`, `plugins/task-flow/scripts/models.py:532`, `plugins/task-flow/scripts/doctor.py:721`
+- Enforced at: `plugins/task-flow/hooks/hooks.json:9`, `plugins/task-flow/skills/workflow/orchestration.md:441`, `plugins/task-flow/scripts/models.py:503`, `plugins/task-flow/scripts/models.py:532`, `plugins/task-flow/scripts/doctor.py:721`
 - How it blocks: hooks, gates and every orchestration script run from `${CLAUDE_PLUGIN_ROOT}`, the installed copy, which rejects unknown configuration keys and tables; a task that adds a key (`[gates] workers`, `[roles.effort]`) and uses it in the repository configuration is refused by the old copy until a release and a plugin update; the doctor only warns.
 - Automatic run: no — the release is human-only and the plugin update is a human action.
 - Remedy: record the minimum plugin version a configuration file needs and refuse with an "update the plugin" message instead of an unknown-key error; never adopt new configuration keys in the same task that introduces them; make release-and-update an explicit epic step.
@@ -151,7 +151,7 @@ task, and no enforcement is loosened by this page.
 
 ### DE15: Autonomous preset refuses every gated action
 - Incident: none
-- Enforced at: `plugins/task-flow/scripts/policy.py:237`, `plugins/task-flow/scripts/phase_gate.py:1326`, `plugins/task-flow/scripts/phase_gate.py:1837`
+- Enforced at: `plugins/task-flow/scripts/policy.py:210`, `plugins/task-flow/scripts/phase_gate.py:1326`, `plugins/task-flow/scripts/phase_gate.py:1837`
 - How it blocks: `policy.effective` refuses unless it is told that isolation is active when the preset is `autonomous` or `isolation_required` is set, but `phase_gate.py` always calls it without an isolation argument, so every gate decision and every hooked launch is refused with "missing isolation backend" even when a sandbox backend is configured; found by reading, not observed (no test covers the combination).
 - Automatic run: no — the preset meant for unattended runs cannot pass the gate at all.
 - Remedy: resolve the active isolation backend in `phase_gate.py` from the validated sandbox policy and pass it to `effective`; keep the refusal when no backend is active.
@@ -175,7 +175,7 @@ task, and no enforcement is loosened by this page.
 
 ### DE18: Epic retry needs explicit user authorization
 - Incident: none
-- Enforced at: `plugins/task-flow/skills/workflow/SKILL.md:117`, `plugins/task-flow/skills/workflow/orchestration.md:954`, `plugins/task-flow/scripts/models.py:955`
+- Enforced at: `plugins/task-flow/skills/workflow/SKILL.md:117`, `plugins/task-flow/skills/workflow/orchestration.md:959`, `plugins/task-flow/scripts/models.py:955`
 - How it blocks: a failed epic member is reset to round 0 only with `--authorized`, the user's explicit authorization, and `--auto` never grants it; the routing pin treats only such a reset as a new attempt.
 - Automatic run: partly — since 0.20.0 `retry --policy` resets a failed member without a human as often as the project's `auto_epic_retry` allows (default 0), recorded as `authorized by policy`; a member that stopped on no progress still waits for the human.
 - Remedy: done in 0.20.0 as the default-off `auto_epic_retry` key; never more than the key allows.
@@ -203,14 +203,14 @@ the task worktree (the branch being changed).
 | Phase | Governing copy | Evidence |
 | --- | --- | --- |
 | hooks | installed plugin | `plugins/task-flow/hooks/hooks.json:23` |
-| plan | installed plugin (agent and runner), root checkout (`.claude/task-flow.md`) | `plugins/task-flow/skills/workflow/orchestration.md:374`, `plugins/task-flow/agents/planner.md:14` |
+| plan | installed plugin (agent and runner), root checkout (`.claude/task-flow.md`) | `plugins/task-flow/skills/workflow/orchestration.md:376`, `plugins/task-flow/agents/planner.md:14` |
 | approve | installed plugin (hook and gate), root checkout (policy file) | `plugins/task-flow/scripts/phase_gate.py:1808`, `plugins/task-flow/scripts/phase_gate.py:1400` |
-| baseline | installed plugin (runner), task worktree (tests at the base) | `plugins/task-flow/skills/workflow/orchestration.md:430`, `plugins/task-flow/skills/workflow/orchestration.md:439` |
-| implement | installed plugin (agent, guard), root checkout (routing configuration), task worktree (edits) | `plugins/task-flow/skills/workflow/orchestration.md:457`, `plugins/task-flow/skills/workflow/orchestration.md:475`, `plugins/task-flow/tests/test_implement.py:398` |
-| check | installed plugin (`gates.py`), root checkout (`[gates]` configuration), task worktree (the new tests) | `plugins/task-flow/skills/workflow/orchestration.md:511`, `plugins/task-flow/tests/test_models.py:92` |
-| review | installed plugin (agent, runner, contract), root checkout (risk configuration at the base), task worktree (diff) | `plugins/task-flow/skills/workflow/orchestration.md:528`, `plugins/task-flow/skills/workflow/orchestration.md:538`, `plugins/task-flow/scripts/role_run.py:352` |
-| finish | installed plugin (finish gate, prune), task worktree (commit) | `plugins/task-flow/scripts/phase_gate.py:1902`, `plugins/task-flow/skills/workflow/orchestration.md:1027`, `plugins/task-flow/skills/workflow/orchestration.md:1036` |
-| release | installed plugin (`release.py`), root checkout (release configuration, clean tree) | `plugins/task-flow/skills/workflow/orchestration.md:1099`, `plugins/task-flow/scripts/release.py:613` |
+| baseline | installed plugin (runner), task worktree (tests at the base) | `plugins/task-flow/skills/workflow/orchestration.md:432`, `plugins/task-flow/skills/workflow/orchestration.md:441` |
+| implement | installed plugin (agent, guard), root checkout (routing configuration), task worktree (edits) | `plugins/task-flow/skills/workflow/orchestration.md:459`, `plugins/task-flow/skills/workflow/orchestration.md:477`, `plugins/task-flow/tests/test_implement.py:398` |
+| check | installed plugin (`gates.py`), root checkout (`[gates]` configuration), task worktree (the new tests) | `plugins/task-flow/skills/workflow/orchestration.md:516`, `plugins/task-flow/tests/test_models.py:92` |
+| review | installed plugin (agent, runner, contract), root checkout (risk configuration at the base), task worktree (diff) | `plugins/task-flow/skills/workflow/orchestration.md:533`, `plugins/task-flow/skills/workflow/orchestration.md:543`, `plugins/task-flow/scripts/role_run.py:352` |
+| finish | installed plugin (finish gate, prune), task worktree (commit) | `plugins/task-flow/scripts/phase_gate.py:1902`, `plugins/task-flow/skills/workflow/orchestration.md:1014`, `plugins/task-flow/skills/workflow/orchestration.md:1023` |
+| release | installed plugin (`release.py`), root checkout (release configuration, clean tree) | `plugins/task-flow/skills/workflow/orchestration.md:1088`, `plugins/task-flow/scripts/release.py:613` |
 
 The bootstrap problem: every enforcing piece — hooks, `phase_gate.py`, `rules.py`,
 `role_contracts.py`, the agent definitions and `gates.py` — runs from the installed

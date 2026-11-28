@@ -359,13 +359,13 @@ stops cannot be overridden by an extra-round grant.
 A run stops at exactly these five points. `--auto` skips the approval gate (1); the
 other four apply identically with and without it:
 
-1. the approval gate (resume with the explicit user approval command when configured);
-2. `BLOCKED` from an agent (planner or implementer);
-3. `APPROVED`;
-4. no progress;
-5. the round cap (3).
+1. the approval gate: an `approve` inbox item when no one can answer;
+2. `BLOCKED` (planner or implementer): `auto_replan`, else a `blocked` item;
+3. `APPROVED`: finish;
+4. no progress: a `blocked` item, never extended;
+5. the round cap (3): `auto_extra_rounds` if converging, else a `grant` item.
 
-These are the stops of one task's run. `task-autopilot` adds run-level stops that are
+A stopped task parks; other work continues. These are the stops of one task's run. `task-autopilot` adds run-level stops that are
 evaluated only between tasks (orchestration.md → Autopilot).
 
 `/task-flow:task-release` is not a task run: its single approval gate is defined in

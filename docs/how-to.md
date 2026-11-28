@@ -39,6 +39,8 @@ with the [commented template](../plugins/task-flow/templates/models.toml).
 
 [What task-flow 0.19.0 unblocked](task-flow-unblocking.md) explains which hook and
 contract refusals were removed, and which human-only gates stay.
+[Carry on, record, ask later](task-flow-autonomy.md) explains 0.20.0: the decision
+inbox, bounded automatic recovery under policy keys, and enforcement at transitions.
 
 ## Start, approve and resume a task
 
@@ -60,6 +62,9 @@ the diff and check evidence. The bounded fix loop permits at most three rounds
 (policy may lower this); later rounds address only the preceding review's Fix list.
 A repeated nonempty failing set triggers no-progress escalation. A wrong plan is
 reported as BLOCKED for a human decision; round-cap failures also return to a human.
+Such a task is parked in the decision inbox while other work continues. Run
+`/task-flow:task-inbox` to see every open item, oldest first, with the exact command
+to type for each one; the item closes when that command's gate event lands.
 
 To inspect or resume, substitute the actual ID in this illustrative example:
 
