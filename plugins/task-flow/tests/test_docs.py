@@ -172,7 +172,7 @@ class DocumentationTest(unittest.TestCase):
                     "input order",
                     "Dependent commands require `workers = 1`",
                     "full shared-list parity",
-                    "30 commands",
+                    "28 commands",
                 ):
                     self.assertIn(phrase, text)
         template = (plugin / "templates/models.toml").read_text(encoding="utf-8")
@@ -229,6 +229,38 @@ class DocumentationTest(unittest.TestCase):
         self.assertIn("# [roles.effort]", template)
         for level in levels:
             self.assertIn(f'"{level}"', template)
+
+    def test_enforcement_changes_go_outside_task_flow(self) -> None:
+        project = (ROOT / ".claude/task-flow.md").read_text(encoding="utf-8")
+        rule = project.split("- Enforcement paths:", 1)[1].split("\n- ", 1)[0]
+        for path in (
+            "plugins/task-flow/hooks/",
+            "phase_gate.py",
+            "rules.py",
+            "guard.py",
+            "approval_witness.py",
+            "policy.py",
+            "role_contracts.py",
+        ):
+            self.assertIn(path, rule)
+        self.assertIn("outside task-flow", rule)
+        planner = (ROOT / "plugins/task-flow/agents/planner.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("`Enforcement paths:`", planner)
+        self.assertIn("enforcement change; do it\n   outside task-flow", planner)
+
+    def test_implementer_reports_log_lines_instead_of_writing_status(self) -> None:
+        plugin = ROOT / "plugins/task-flow"
+        agent = (plugin / "agents/implementer.md").read_text(encoding="utf-8")
+        self.assertIn("Never write `status.md`", agent)
+        self.assertNotIn("Append to `status.md", agent)
+        self.assertIn("`Log: round <n> implementer: <files changed>`", agent)
+        self.assertIn("report `BLOCKED: <what and why>`", agent)
+        orchestration = (plugin / "skills/workflow/orchestration.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("each `Log: <line>` of its final report", orchestration)
 
     def test_session_authorization_skills_and_navigation(self) -> None:
         plugin = ROOT / "plugins" / "task-flow"
@@ -514,7 +546,7 @@ class DocumentationTest(unittest.TestCase):
 
     def test_dead_ends_audit_rejects_bad_reference(self) -> None:
         original = DEAD_ENDS.read_text(encoding="utf-8")
-        reference = "`plugins/task-flow/scripts/epics.py:931`"
+        reference = "`plugins/task-flow/scripts/epics.py:947`"
         self.assertIn(reference, original)
         for bad in (
             "`plugins/task-flow/scripts/epics.py:999999`",
@@ -609,8 +641,8 @@ class DocumentationTest(unittest.TestCase):
                 "[External](https://example.invalid/missing.md#missing)\n"
                 "```markdown\n[Example](missing.md)\n```\n"
                 "~~~markdown\n[Example](missing.md)\n~~~\n"
-                "`docs/task-flow/sdlc-status.toml` config; "
-                "`docs/task-flow/ai-native-sdlc.md` output; `docs/tasks/<id>.md` record.\n",
+                "`docs/example.toml` config; "
+                "`docs/example/output.md` output; `docs/tasks/<id>.md` record.\n",
                 encoding="utf-8",
             )
             self.assert_links([page])

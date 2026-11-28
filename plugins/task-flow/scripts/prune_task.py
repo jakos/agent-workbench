@@ -32,11 +32,14 @@ import sys
 from pathlib import Path
 
 KEEP_DIR = "worktree"
+REPLANS_DIR = "replans"
 
 
 def is_kept(entry: Path) -> bool:
     if entry.name == KEEP_DIR:
         return True
+    if entry.name == REPLANS_DIR and entry.is_dir() and not entry.is_symlink():
+        return True  # Re-plan evidence: the audit of what policy restarted.
     if entry.is_symlink() or entry.is_junction():
         return False
     if not entry.is_file():

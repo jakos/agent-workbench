@@ -718,7 +718,13 @@ def validate(text: str, ctx: Context):
     verdict = role_contracts.validate_plan(
         text, gate_commands=ctx.gate_commands, stack=ctx.stack
     )
-    return verdict.ok, verdict.blocked, verdict.reasons
+    # Known-limit warnings never refuse; they ride along in the one repair request.
+    reasons = verdict.reasons + (
+        [f"warning: {warning}" for warning in verdict.warnings]
+        if not verdict.ok
+        else []
+    )
+    return verdict.ok, verdict.blocked, reasons
 
 
 def run_api(ctx: Context) -> role_runtime.SessionResult:

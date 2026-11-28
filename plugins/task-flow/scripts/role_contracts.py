@@ -25,8 +25,10 @@ reasons):
 Rules enforced on plan.md (SKILL.md → plan.md):
 
 - one `# Plan: <title>` first line, then exactly the nine `##` sections, in order, no
-  duplicates and no extra ones; a fenced block wrapping the whole artifact, a missing
-  or duplicate section, an oversized artifact or a truncation marker are invalid;
+  duplicates and no extra ones, except the optional `## Known limits` between
+  `## Out of scope` and `## Risks / open questions`; a fenced block wrapping the whole
+  artifact, a missing or duplicate section, an oversized artifact or a truncation
+  marker are invalid;
 - `## Steps`: numbered `1.`, `2.`, ... lines, sequential, non-empty when not blocked;
 - `## Profiles`: one `<name>: <paths>` line per profile, names from the known set
   (python, docs, config, generic), unique;
@@ -45,6 +47,11 @@ Rules enforced on plan.md (SKILL.md → plan.md):
 - when `stack` is given (the machine-built dependency manifest, {"satisfied": [...]}),
   the plan may not mark a satisfied earlier stack prerequisite as missing just because
   its source is unmerged on the current checkout.
+
+Warnings never refuse a plan. `Validation.warnings` lists acceptance criteria that make
+a universal claim (all, every, never, whole, guarantee, any platform) while the plan has
+no `## Known limits` section; the runner adds them to its single repair request when
+the plan is invalid for another reason.
 
 Stdlib only (plus gates, imported from this directory), started by `uv run --script` or
 imported as a sibling module by scripts/role_run.py, so it runs on macOS, Linux and
@@ -70,6 +77,12 @@ REQUIRED_SECTIONS = [
     "Out of scope",
     "Risks / open questions",
 ]
+# Optional section: the plan names the limits of its universal claims here.
+KNOWN_LIMITS = "Known limits"
+KNOWN_LIMITS_AFTER = "Out of scope"
+UNIVERSAL = re.compile(
+    r"\b(?:all|every|never|whole|guarantee[sd]?|any platform)\b", re.IGNORECASE
+)
 KNOWN_PROFILES = {"python", "docs", "config", "generic"}
 TITLE = re.compile(r"^# Plan: \S.*$")
 HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*$")
@@ -97,6 +110,7 @@ class Validation:
     blocked: bool = False
     reasons: list[str] = field(default_factory=list)
     commands: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
     def __bool__(self) -> bool:
         return self.ok
@@ -196,18 +210,19 @@ def _check_sections(
             "the artifact is wrapped in a code fence; return the raw Markdown"
         )
     sections, order = _sections(text)
-    if order != REQUIRED_SECTIONS:
-        if set(order) == set(REQUIRED_SECTIONS) and len(order) == len(
-            REQUIRED_SECTIONS
-        ):
+    expected = list(REQUIRED_SECTIONS)
+    if KNOWN_LIMITS in order:
+        expected.insert(expected.index(KNOWN_LIMITS_AFTER) + 1, KNOWN_LIMITS)
+    if order != expected:
+        if set(order) == set(expected) and len(order) == len(expected):
             reasons.append(
                 "the `##` sections must appear in the exact order "
-                + " -> ".join(REQUIRED_SECTIONS)
+                + " -> ".join(expected)
                 + f"; got {' -> '.join(order)}"
             )
         else:
-            missing = [s for s in REQUIRED_SECTIONS if s not in order]
-            extra = [s for s in order if s not in REQUIRED_SECTIONS]
+            missing = [s for s in expected if s not in order]
+            extra = [s for s in order if s not in expected]
             duplicate = [s for s in set(order) if order.count(s) > 1]
             if missing:
                 reasons.append(f"missing section(s): {missing}")
@@ -445,7 +460,32 @@ def validate_plan(
     if not (blocked and not commands):
         _check_gate(commands, gate_commands, reasons)
     _check_stack(text, stack, reasons)
-    return Validation(not reasons, blocked=blocked, reasons=reasons, commands=commands)
+    return Validation(
+        not reasons,
+        blocked=blocked,
+        reasons=reasons,
+        commands=commands,
+        warnings=_universal_claims(sections),
+    )
+
+
+def _universal_claims(sections: dict[str, list[str]]) -> list[str]:
+    """Criteria claiming something universal while the plan states no known limits."""
+    if KNOWN_LIMITS in sections:
+        return []
+    warnings = []
+    for line in sections.get("Acceptance criteria", []):
+        match = AC_LINE.match(line)
+        if not match:
+            continue
+        claim = match.group(2).split(VERIFY, 1)[0]
+        word = UNIVERSAL.search(claim)
+        if word:
+            warnings.append(
+                f"AC{match.group(1)} claims {word.group(0)!r} but the plan has no "
+                "`## Known limits` section; name the limits there or narrow the claim"
+            )
+    return warnings
 
 
 def _artifact_errors(text: str) -> list[str]:

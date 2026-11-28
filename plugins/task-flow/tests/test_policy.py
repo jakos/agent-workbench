@@ -154,11 +154,15 @@ isolation_required = true
 budget_tokens = 100
 budget_usd = 2.5
 risk_paths = ["src/private/*"]
+auto_replan = 1
+auto_extra_rounds = 2
+auto_epic_retry = 0
+auto_torn_tombstone = 1
 [autopilot]
 mode = "full"
 """)
         loaded = self.load()
-        self.assertEqual(set(loaded["sources"].values()), {"project", "preset:gated"})
+        self.assertEqual(set(loaded["sources"].values()), {"project"})
         self.assertEqual(
             loaded["values"],
             {
@@ -173,15 +177,37 @@ mode = "full"
                 "budget_tokens": 100,
                 "budget_usd": 2.5,
                 "risk_paths": ["src/private/*"],
+                "auto_replan": 1,
+                "auto_extra_rounds": 2,
+                "auto_epic_retry": 0,
+                "auto_torn_tombstone": 1,
                 "autopilot.mode": "full",
-                "metrics.enabled": False,
-                "metrics.tag_prefix": "task-flow-",
-                "metrics.weeks": 7,
-                "metrics.incident_path": "",
             },
         )
         result = policy.decide("release", loaded, self.project, isolation="active")
         self.assertEqual(result["decision"], "auto (explicit)")
+
+    def test_recovery_keys_default_zero_bounded_and_project_only(self) -> None:
+        values = self.load()["values"]
+        for key in policy.RECOVERY_KEYS:
+            self.assertEqual(values[key], 0)
+        for preset in policy.PRESETS:
+            self.write(f'preset = "{preset}"\n')
+            values = self.load()["values"]
+            self.assertEqual([values[k] for k in policy.RECOVERY_KEYS], [0, 0, 0, 0])
+        for key in policy.RECOVERY_KEYS:
+            for bad in ("-1", "3", "true", '"1"', "1.0"):
+                with self.subTest(key=key, value=bad):
+                    self.write(f"{key} = {bad}\n")
+                    with self.assertRaisesRegex(policy.ConfigError, key):
+                        self.load()
+            self.write(f"{key} = 2\n")
+            self.assertEqual(self.load()["values"][key], 2)
+            self.assertEqual(self.load()["sources"][key], "project")
+        self.write("")
+        self.write("auto_replan = 1\n", user=True)
+        with self.assertRaisesRegex(policy.ConfigError, "auto_replan: project-only"):
+            self.load()
 
     def test_merge_and_sources(self) -> None:
         self.write(
@@ -403,29 +429,10 @@ mode = "full"
                     )["allowed"]
                 )
 
-    def test_metrics_table_defaults_merging_and_strict_types(self) -> None:
-        self.assertFalse(self.load()["values"]["metrics.enabled"])
-        self.write(
-            '[metrics]\nenabled = true\nweeks = 4\ntag_prefix = "release-"', user=True
-        )
-        self.write(
-            '[metrics]\nweeks = 7\nincident_path = ".claude/task-flow.incidents.toml"'
-        )
-        loaded = self.load()
-        self.assertEqual(loaded["values"]["metrics.weeks"], 7)
-        self.assertEqual(loaded["sources"]["metrics.weeks"], "project")
-        self.assertEqual(loaded["sources"]["metrics.enabled"], "user")
-        self.assertEqual(loaded["values"]["metrics.tag_prefix"], "release-")
-        for value in (
-            "[metrics]\nother = true",
-            "[metrics]\nweeks = 53",
-            '[metrics]\nenabled = "false"',
-            '[metrics]\nincident_path = "/secret"',
-            '[metrics]\nincident_path = "src/*.toml"',
-        ):
-            self.write(value)
-            with self.assertRaises(policy.ConfigError):
-                self.load()
+    def test_removed_metrics_table_is_refused_with_a_hint(self) -> None:
+        self.write("[metrics]\nenabled = false\n")
+        with self.assertRaisesRegex(policy.ConfigError, "removed in task-flow 0.20.0"):
+            self.load()
 
     def test_output_is_versioned_and_safe(self) -> None:
         self.write('preset = "gated"\nrelease = "auto"')

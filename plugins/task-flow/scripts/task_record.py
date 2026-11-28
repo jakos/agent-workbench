@@ -703,6 +703,14 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(f"disabled: {config} does not enable records; nothing to do")
             return 0
+        # The record is a finish artifact: the gate checks the APPROVED review itself
+        # (no shell hook matches this command any more).
+        import phase_gate
+
+        try:
+            phase_gate.decide(task_dir, "finish")
+        except (phase_gate.Refusal, phase_gate.policy.ConfigError) as exc:
+            raise RecordError(f"phase gate: {exc}") from exc
         # Resolve reporting from base configuration before interpreting review risk.
         status = read_text(task_dir / "status.md", "status.md")
         _, round_n, _ = parse_status(status, task_dir.name)

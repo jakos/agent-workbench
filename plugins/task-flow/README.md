@@ -9,6 +9,7 @@ A reviewed task workflow: plan, approve, implement, check, and review changes in
 /task-flow:task-approve <task-id>
 /task-flow:task-grant <task-id> <ceiling>
 /task-flow:task-status
+/task-flow:task-inbox
 /task-flow:task-finish
 /task-flow:task-autopilot
 /task-flow:task-doctor
@@ -105,6 +106,6 @@ Configuration, list validation, authorization and sandbox preparation finish bef
 submission, where applicable. Sandbox failures never fall back to host execution.
 
 This repository keeps full shared-list parity: its project verification block and
-release checks contain the same 30 commands in the same order, including pinned Ruff
+release checks contain the same 28 commands in the same order, including pinned Ruff
 and plugin validation. `scripts/verify.py` checks parity and test discovery before
 executing the list. Concurrency changes scheduling, not coverage.

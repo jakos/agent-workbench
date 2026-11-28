@@ -685,6 +685,9 @@ class StatusReportTest(Fixture):
 class RetryTest(Fixture):
     def setUp(self):
         super().setUp()
+        self.failed_member()
+
+    def failed_member(self):
         self.task("a", "escalated", round_n="3", verdict="CHANGES_REQUESTED")
         self.task("b")
         self.epic(epic_text(state="paused", active_run="r1"))
@@ -816,6 +819,165 @@ class RetryTest(Fixture):
         self.task("zzz", "escalated")
         err = self.refused("retry", ".", "demo", "zzz", "--authorized")
         self.assertIn("not a row", err)
+
+
+GATE_PLAN = """# Plan: Test
+## Goal
+Exercise gates.
+## Context
+Temporary fixtures.
+## Profiles
+python: src/a.py
+## Steps
+1. Change src/a.py (python).
+## Acceptance criteria
+AC1: Behaviour works. Verify: test_a
+## Verification commands
+```
+python -V
+```
+## Project rules
+None.
+## Out of scope
+Other changes.
+## Risks / open questions
+plan-risk: low
+"""
+
+
+def gate_review(number, failed_ac):
+    result = "FAIL" if failed_ac else "PASS"
+    return (
+        f"# Review: round {number}\n## Acceptance criteria\n| AC | Result | Evidence |\n"
+        f"| --- | --- | --- |\n| AC1 | {result} | test_a |\n## Pre-existing failures\n"
+        "none\n## Findings\nnone\n## Scope\nnone\n## Verdict: CHANGES_REQUESTED\n"
+        "## Fix list\n1. Fix behaviour.\n"
+    )
+
+
+class PolicyRetryTest(Fixture):
+    """3c: one automatic reset under auto_epic_retry, recorded like the human retry."""
+
+    status_bytes = RetryTest.status_bytes
+    failed_member = RetryTest.failed_member
+
+    def setUp(self):
+        super().setUp()
+        self.failed_member()
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.policy("auto_epic_retry = 1\n")
+        # Rounds 2 and 3 shrink from {command, AC1} to {AC1}: converging, not stuck.
+        self.rounds((True, True), (False, True))
+
+    def rounds(self, second, third):
+        task = self.root / ".work" / "a"
+        self.write(task / "plan.md", GATE_PLAN)
+        self.checks(task, 0, False)
+        for number, (command, criterion) in ((2, second), (3, third)):
+            self.checks(task, number, command)
+            self.write(task / f"review-{number}.md", gate_review(number, criterion))
+
+    def checks(self, task, number, failed):
+        result, code = ("FAIL", "1") if failed else ("PASS", "0")
+        failure = "### 1. `python -V`\n```\nERROR: x\n```" if failed else "none"
+        self.write(
+            task / f"checks-{number}.md",
+            f"# Checks: round {number}\n| # | Command | Result | Exit | Duration |\n"
+            f"| --- | --- | --- | --- | --- |\n| 1 | `python -V` | {result} | {code} "
+            f"| 1s |\n## Failures\n{failure}\n## Not run\nnone\n",
+        )
+
+    def test_policy_retry_refused_after_a_no_progress_stop(self):
+        self.rounds((False, True), (False, True))
+        before = self.status_bytes()
+        err = self.refused("retry", ".", "demo", "a", "--policy")
+        self.assertIn("stopped on no progress", err)
+        self.assertEqual(self.status_bytes(), before)
+        # Unreadable evidence fails closed too.
+        self.write(self.root / ".work" / "a" / "review-3.md", "garbage\n")
+        self.assertIn(
+            "round evidence unreadable",
+            self.refused("retry", ".", "demo", "a", "--policy"),
+        )
+        self.assertIn("attempt 1", self.out("retry", ".", "demo", "a", "--authorized"))
+
+    def policy(self, text):
+        self.write(self.root / ".claude" / "task-flow.policy.toml", text)
+
+    def cli(self, *args):
+        import os
+
+        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), *args],
+            capture_output=True,
+            check=False,
+            cwd=self.root,
+            env=env,
+        )
+
+    def test_policy_retry_resets_once_and_records_policy_authority(self):
+        out = self.out("retry", ".", "demo", "a", "--policy")
+        self.assertIn("archived: attempt 1 of a", out)
+        status = self.status_bytes().decode("utf-8")
+        self.assertIn("- phase: approved\n", status)
+        self.assertIn(
+            "round reset to 0 for attempt 1 of epic demo (authorized by policy;", status
+        )
+        parsed = epics.load_epic(self.root, "demo")
+        self.assertTrue(
+            any("(authorized by policy)" in line for line in parsed.history)
+        )
+        # The task fails again: the single policy retry is used up.
+        self.write(
+            self.root / ".work" / "a" / "status.md",
+            status.replace("- phase: approved", "- phase: escalated").replace(
+                "- round: 0", "- round: 3"
+            ),
+        )
+        self.write(self.root / ".work" / "a" / "checks-3.md", "# Checks: again\n")
+        err = self.refused("retry", ".", "demo", "a", "--policy")
+        self.assertIn("auto_epic_retry allows 1 automatic retry of a; 1 used", err)
+        # The human retry stays available.
+        self.assertIn("attempt 2", self.out("retry", ".", "demo", "a", "--authorized"))
+
+    def test_policy_retry_refused_when_key_is_zero_or_absent(self):
+        for text in ("auto_epic_retry = 0\n", 'preset = "gated"\n'):
+            with self.subTest(policy=text):
+                self.policy(text)
+                before = self.status_bytes()
+                err = self.refused("retry", ".", "demo", "a", "--policy")
+                self.assertIn("allows 0 automatic retries", err)
+                self.assertEqual(self.status_bytes(), before)
+        self.assertIn(
+            "not both",
+            self.refused("retry", ".", "demo", "a", "--policy", "--authorized"),
+        )
+
+    def test_retry_moves_progress_logs_so_repin_works_at_round_one(self):
+        import models
+
+        task = self.root / ".work" / "a"
+        self.write(task / "impl-1.json", '{"round": 1}')
+        self.write(task / "impl-1.progress.jsonl", '{"event": "started"}\n')
+        self.out("retry", ".", "demo", "a", "--policy")
+        archive = self.root / ".work/_epics/demo/attempts/a/attempt-1"
+        self.assertTrue((archive / "impl-1.progress.jsonl").is_file())
+        self.assertFalse((task / "impl-1.progress.jsonl").exists())
+        self.assertTrue((task / "impl-1.json").is_file())  # kept for spend totals
+        status = task / "status.md"
+        text = status.read_text(encoding="utf-8").replace("- round: 0", "- round: 1")
+        status.write_text(text, encoding="utf-8")
+        # The old attempt's round-1 metrics no longer look like a started round.
+        self.assertFalse(models.round_in_progress(task, text))
+        # A crashed round 1 of the new attempt still counts as started.
+        self.write(task / "impl-1.progress.jsonl", '{"event": "started"}\n')
+        self.assertTrue(models.round_in_progress(task, text))
+        # Re-running the retry with nothing new stays an idempotent no-op.
+        (task / "impl-1.progress.jsonl").unlink()
+        status.write_text(text.replace("- round: 1", "- round: 0"), encoding="utf-8")
+        self.assertIn("unchanged", self.out("retry", ".", "demo", "a", "--policy"))
 
 
 class ResumeTest(Fixture):

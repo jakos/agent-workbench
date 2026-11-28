@@ -13,15 +13,15 @@
 # budget_tokens = 100000 # positive integer; absent means no policy limit
 # budget_usd = 10.0 # positive number; absent means no policy limit
 # risk_paths = [] # additive repository-relative globs; no absolute or parent paths
+# Bounded automatic recovery: project file only, never a preset, integers 0..2, default 0.
+# None of them approves a plan, releases, recovers a parsable gate-log line or
+# overrides a no-progress stop.
+# auto_replan = 0 # re-plans after BLOCKED per attempt (the new plan is approved as above)
+# auto_extra_rounds = 0 # extra rounds per attempt when the failing set shrinks at the cap
+# auto_epic_retry = 0 # automatic resets of a failed epic member
+# auto_torn_tombstone = 0 # torn, non-JSON final gate-log lines moved aside per task
 # [autopilot]
 # mode = "semi" # semi | full; flags may only reduce autonomy
-
-# Delivery reporting is explicit; no automatic publication hook.
-# [metrics]
-# enabled = false
-# tag_prefix = "task-flow-"
-# weeks = 7 # 1..52 contiguous seven-day UTC buckets
-# incident_path = "" # optional repository-relative ledger path
 
 # Project-only opt-in; all four keys are required. Never put a token here.
 # [publish]

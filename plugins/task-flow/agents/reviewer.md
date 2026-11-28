@@ -24,7 +24,10 @@ not to confirm that it meets it.
    `git -C <worktree> show <base>:<path>` into `.work/<task-id>/base/<path>`, run the new
    test against it there, and quote the failure.
 5. Apply each profile's Review checklist. Label findings `blocking` or `suggestion`. A
-   blocking finding names the input or state that breaks.
+   blocking finding names the input or state that breaks. When the plan has a
+   `## Known limits` section, judge against it: a gap that falls inside a stated known
+   limit is a `suggestion`, not `blocking`, unless it breaks a stated acceptance
+   criterion.
 6. Scope: anything changed that no Step asked for is a finding.
 7. Classify each FAIL or ERROR in `checks-<n>.md` as pre-existing or introduced, exactly as
    the contract defines, and list the pre-existing ones under `## Pre-existing failures`

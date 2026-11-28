@@ -18,6 +18,7 @@ scope = ["plugins/task-flow"]
 branches = ["main"]
 checks = [
   ["uv", "run", "--script", "plugins/task-flow/tests/test_autopilot.py"],
+  ["uv", "run", "--script", "plugins/task-flow/tests/test_inbox.py"],
   ["uv", "run", "--script", "plugins/task-flow/tests/test_docs.py"],
   ["uv", "run", "--script", "plugins/task-flow/tests/test_doctor.py"],
   ["uv", "run", "--script", "plugins/task-flow/tests/test_drivers.py"],
@@ -31,7 +32,6 @@ checks = [
   ["uv", "run", "--script", "plugins/task-flow/tests/test_rules.py"],
   ["uv", "run", "--script", "plugins/task-flow/tests/test_task_list.py"],
   ["uv", "run", "--script", "plugins/task-flow/tests/test_ci.py"],
-  ["uv", "run", "--script", "plugins/task-flow/tests/test_sdlc_status.py"],
   ["uv", "run", "--script", "plugins/task-flow/tests/test_epics.py"],
   ["uv", "run", "--script", "plugins/task-flow/tests/test_task_record.py"],
   ["uv", "run", "--script", "plugins/task-flow/tests/test_cli_driver.py"],
@@ -39,13 +39,11 @@ checks = [
   ["uv", "run", "--script", "plugins/task-flow/tests/test_role_contracts.py"],
   ["uv", "run", "--script", "plugins/task-flow/tests/test_risk.py"],
   ["uv", "run", "--script", "plugins/task-flow/tests/test_policy.py"],
-  ["uv", "run", "--script", "plugins/task-flow/tests/test_metrics.py"],
-  ["uvx", "ruff==0.17.3", "check", "plugins/task-flow/scripts", "plugins/task-flow/tests", "plugins/task-flow/bench"],
-  ["uvx", "ruff==0.17.3", "format", "--check", "plugins/task-flow/scripts", "plugins/task-flow/tests", "plugins/task-flow/bench"],
+  ["uvx", "ruff==0.17.3", "check", "plugins/task-flow/scripts", "plugins/task-flow/tests"],
+  ["uvx", "ruff==0.17.3", "format", "--check", "plugins/task-flow/scripts", "plugins/task-flow/tests"],
   ["claude", "plugin", "validate", "."],
   ["uv", "run", "--script", "plugins/task-flow/tests/test_phase_gate.py"],
   ["uv", "run", "--script", "plugins/task-flow/tests/test_publish_task.py"],
-  ["uv", "run", "--script", "plugins/task-flow/tests/test_pr_review.py"],
   ["uv", "run", "--script", "plugins/task-flow/tests/test_sandbox.py"],
 ]
 [[targets.task-flow.version_files]]

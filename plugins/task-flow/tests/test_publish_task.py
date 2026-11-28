@@ -340,46 +340,6 @@ class NameSafetyTest(PublicationFixture):
             self.prepare()
 
 
-class FinishFilesTest(PublicationFixture):
-    def extra_source(self) -> None:
-        import sdlc_status
-        from test_sdlc_status import (
-            README_TEMPLATE,
-            TASK_WITH_DECLARATION,
-            fixture_stages,
-        )
-
-        (self.project / "docs/task-flow").mkdir(parents=True)
-        (self.project / "docs/evidence.txt").write_text("evidence\n", encoding="utf-8")
-        (self.project / "README.md").write_text(
-            README_TEMPLATE, encoding="utf-8", newline="\n"
-        )
-        (self.project / sdlc_status.SOURCE_RELPATH).write_text(
-            sdlc_status.dump_source(fixture_stages()), encoding="utf-8", newline="\n"
-        )
-        self.write("task.md", TASK_WITH_DECLARATION.replace("fixture", "t1"))
-        with contextlib.redirect_stdout(io.StringIO()):
-            sdlc_status.cmd_render(self.project)
-
-    def test_exact_deterministic_finish_is_allowed_and_other_readme_edits_refuse(
-        self,
-    ) -> None:
-        import sdlc_status
-
-        with contextlib.redirect_stdout(io.StringIO()):
-            sdlc_status.cmd_finish(self.project, self.task / "task.md")
-        self.git("add", "-A")
-        self.git("commit", "--amend", "--no-edit")
-        self.assertEqual(self.prepare()["head"], self.git("rev-parse", "HEAD"))
-        (self.task / "publication-request.md").unlink()
-        with (self.project / "README.md").open("a", encoding="utf-8") as handle:
-            handle.write("arbitrary post-review edit\n")
-        self.git("add", "-A")
-        self.git("commit", "--amend", "--no-edit")
-        with self.assertRaisesRegex(pub.Refusal, "post-review"):
-            self.prepare()
-
-
 class FakeGitHub:
     def __init__(self, publisher: pub.Publisher) -> None:
         self.publisher = publisher

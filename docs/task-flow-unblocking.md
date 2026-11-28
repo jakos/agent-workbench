@@ -73,8 +73,8 @@ user-prompt hook and is still single-use. `onFailure: block` stays on every hook
 - **A decision inbox:** collect the questions that need a human, so an unattended
   run can park a task instead of stopping.
 - **Automatic re-plan** after a `BLOCKED` result.
-- **A strip/freeze list** for low-value surface: `sandbox`, `metrics`,
-  `sdlc_status`, `pr_review`, `publish_task`, and slimming `epics.py`.
+- **A strip/freeze list** for low-value surface (done in 0.20.0: three unused
+  subsystems removed, sandbox and publication frozen), and slimming `epics.py`.
 - **Finishing `process-tree-cleanup`** as its own reviewed change.
 
 The per-path details are in the [dead-ends audit](task-flow-dead-ends.md).
