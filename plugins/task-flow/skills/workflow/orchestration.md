@@ -55,6 +55,12 @@ For every later phase change, use
 add `--round <n>` only when entering implementing. The gate appends transition History;
 use its `note --message <one-line-text>` action for implementer Log lines, including
 BLOCKED evidence. Never rewrite the protected header. The gate preserves other prose.
+The hook no longer inspects shell commands for `status.md` writes; instead every
+transition and protected action compares `phase`, `round` and `plan-approved` with the
+last allowed decision in `gates.jsonl`, and refuses a new attempt the log cannot
+explain (a base, branch or retry line that no logged attempt and epic History
+account for); either mismatch writes a `recover` inbox item naming the fields.
+`gates.jsonl` stays the authority.
 
 After planning, transition to planned. Approval uses the same script's `approve`
 action with `--source policy`, only if policy authorizes that specific plan.
@@ -303,7 +309,7 @@ updates it. Kinds and the command each one names:
 | `grant` | the round cap | `/task-flow:task-grant <id> <ceiling>` |
 | `retry` | a failed epic member | `/task-flow:task-epic retry <epic-id> <id> --authorized` |
 | `release` | the release approval gate in an unattended run | `/task-flow:task-release --target <t>` |
-| `recover` | an unreadable gate log (written by `phase_gate.py` itself) | `phase_gate.py recover --source user` in a separate terminal |
+| `recover` | an unreadable gate log, or a status header that differs from it (written by `phase_gate.py` itself) | `phase_gate.py recover --source user` in a separate terminal for a torn log; restore the named header fields for a mismatch |
 | `question` | anything else only the user can answer | the answer's destination |
 
 The inbox grants nothing: every authority still needs its own typed command. The gate

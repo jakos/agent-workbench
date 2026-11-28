@@ -814,6 +814,114 @@ def stopped(
     return None
 
 
+def recorded_header(entries: list[dict], attempt_hash: str) -> dict:
+    """phase, round and plan-approved as the last allowed decisions of this attempt left them.
+
+    `pending` is the state before the last state-bearing decision: the gate appends
+    its decision before it publishes status.md, so a crash in between leaves the
+    header one decision behind, and the repeated request completes it. Empty when
+    the attempt has no state-bearing decision yet (a fresh epic retry).
+    """
+    expected: dict = {}
+    for entry in entries:
+        if not entry["allowed"] or entry["attempt"] != attempt_hash:
+            continue
+        if entry["after"] is not None:
+            expected["state"] = (entry["after"]["phase"], entry["after"]["round"])
+            expected["pending"] = (
+                (entry["before"]["phase"], entry["before"]["round"])
+                if entry["before"] is not None
+                else expected["state"]
+            )
+        if entry["action"] == "approve":
+            expected["plan-approved"] = f"yes ({entry['source']}, "
+        elif entry["action"] == "replan":
+            expected["plan-approved"] = "no"
+    return expected
+
+
+def known_attempt(text: str, state: dict, entries: list[dict], task: Path) -> bool:
+    """Whether an attempt without decisions is a real retry of a logged attempt.
+
+    An epic retry adds one History line to the attempt's inputs; dropping that last
+    retry must give an attempt an allowed decision of the log knows (or a base-change
+    link names), and the epic itself must record that retry in its History. Anything
+    else, such as a hand-edited base or branch, is a forged new attempt.
+    """
+    try:
+        base, branch, retries = attempt_inputs(text, state, task)
+    except Refusal:
+        return False
+    if not retries:
+        return False
+    epic, number = retries[-1].split("/")
+    try:
+        record = (task.parent / "_epics" / epic / "epic.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+    if f" retry {task.name} — attempt {number} archived" not in record:
+        return False
+    previous = digest(json.dumps([base, branch, retries[:-1]]).encode())
+    known = {e["attempt"] for e in entries if e["allowed"]}
+    for e in entries:
+        if e.get("rebase"):
+            known.update((e["rebase"]["old_attempt"], e["rebase"]["new_attempt"]))
+    return previous in known
+
+
+def tampered(
+    task: Path, text: str, state: dict, entries: list[dict], attempt_hash: str
+) -> None:
+    """Refuse when status.md's protected header differs from the gate log.
+
+    `gates.jsonl` stays the authority: a hand edit of phase, round or plan-approved is
+    not prevented by a shell hook any more, it is detected here, at the next
+    transition or protected action, and parked with a `recover` inbox item.
+    """
+    expected = recorded_header(entries, attempt_hash)
+    differing = []
+    decided = any(e["allowed"] and e["after"] is not None for e in entries)
+    if decided and not expected and not known_attempt(text, state, entries, task):
+        differing.append("base, branch or retry History (attempt not in the log)")
+    current = (state["phase"], state["round"])
+    if "state" in expected and current not in (expected["state"], expected["pending"]):
+        for index, field in enumerate(("phase", "round")):
+            if current[index] != expected["state"][index]:
+                differing.append(
+                    f"{field} {current[index]} (log: {expected['state'][index]})"
+                )
+    approval = expected.get("plan-approved")
+    published = "state" not in expected or current == expected["state"]
+    if (
+        published
+        and approval is not None
+        and not (
+            state["plan-approved"] == approval
+            if approval == "no"
+            else state["plan-approved"].startswith(approval)
+        )
+    ):
+        logged = "no" if approval == "no" else approval.rstrip(", ") + " …)"
+        differing.append(f"plan-approved {state['plan-approved']} (log: {logged})")
+    if not differing:
+        return
+    reason = "status.md differs from the gate log: " + "; ".join(differing)
+    try:
+        inbox.add(
+            task.parent,
+            task.name,
+            "recover",
+            f"{reason}. The header was changed outside phase_gate.py; the gate log "
+            "is the authority, so the task is parked until a human restores it.",
+            f"restore the listed fields in .work/{task.name}/status.md to the logged "
+            "values, then resume the task",
+            [f".work/{task.name}/status.md", f".work/{task.name}/gates.jsonl"],
+        )
+    except (inbox.InboxError, OSError):
+        pass
+    raise Refusal(reason)
+
+
 def round_limit(
     entries: list[dict], attempt_hash: str, plan_hash: str, loaded: dict
 ) -> tuple[int, int]:
@@ -1262,6 +1370,7 @@ def decide(
                     entries,
                     pending_base=base if action == "rebase" else None,
                 )
+                tampered(task, text, state, entries, event["attempt"])
                 plan = read(task / "plan.md")
                 event["plan"] = digest(plan.encode("utf-8"))
                 validated = role_contracts.validate_plan(plan)
@@ -1555,6 +1664,8 @@ def decide(
                 inbox.resolve_quietly(task.parent, task.name, "grant")
             if policy_grant is not None:
                 inbox.resolve_quietly(task.parent, task.name, "grant")
+            # The log parsed and the header matched it: any recover item is settled.
+            inbox.resolve_quietly(task.parent, task.name, "recover")
             return event
     except (OSError, policy.ConfigError) as exc:
         raise Refusal("gate evidence unavailable; protected operation refused") from exc
@@ -1679,27 +1790,17 @@ def hook(payload: dict, *, home: Path | None = None) -> str | None:
         re.search(r"(?:^|/)\.work/[^/]+/status\.md$", path)
     )
     shell = tool in ("Bash", "PowerShell")
-    status_mutation = shell and status_write(command)
-    # Match a program argument, not filenames in tests, read commands or Git history.
-    script_path = r"[^\s\"';&|\r\n]*[/\\]scripts[/\\](?:implement|gates|task_record|prune_task)\.py"
-    quoted_script_path = script_path.replace(r"\s", "")
-    script = (
-        re.search(
-            r"(?:^|[;&|\r\n])\s*(?:&\s+)?"
-            r"(?:(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)?\s+|uv(?:\.exe)?\s+run\s+--script\s+)?"
-            rf"(?P<program>\"{quoted_script_path}\"|'{quoted_script_path}'|{script_path})(?=\s|$)"
-            r"(?P<arguments>[^;&|\r\n]*)",
-            command,
-        )
-        if shell
-        else None
-    )
+    # Shell text is no longer matched for status writes or script phase actions (D3):
+    # the scripts gate themselves, and a hand-edited status header is detected at the
+    # next transition (`tampered`). Shell commands keep the witness checks above, the
+    # human-only recovery check below, the finish gate on a raw `git commit` in task
+    # context, and the role rules of guard.py.
     phase_cli = shell and "phase_gate.py" in command
     finish = shell and bool(
         re.search(r"\bgit\s+(?:-[^\s]+\s+[^\s]+\s+)*commit\b", command)
     )
     if event != "UserPromptSubmit" and not any(
-        (launch, skill, mutation, status_mutation, script, phase_cli, finish)
+        (launch, skill, mutation, phase_cli, finish)
     ):
         return None
     try:
@@ -1757,7 +1858,7 @@ def hook(payload: dict, *, home: Path | None = None) -> str | None:
                 raise Refusal(
                     "audit recovery must run in a separate terminal, outside model tools"
                 )
-            if not mutation and not status_mutation:
+            if not mutation:
                 return None  # The CLI itself checks and records each transition.
         candidates = set()
         for value in re.findall(r"(?im)^Task directory:\s*(.+?)\s*$", prompt):
@@ -1786,8 +1887,8 @@ def hook(payload: dict, *, home: Path | None = None) -> str | None:
             context = json.loads(read(context_file))
             candidates.add(project / ".work" / context["task"])
         if (
-            (script or finish)
-            and not (launch or skill or mutation or status_mutation)
+            finish
+            and not (launch or skill or mutation)
             and not candidates
             and not str(payload.get("agent_type") or "").startswith("task-flow:")
         ):
@@ -1797,7 +1898,7 @@ def hook(payload: dict, *, home: Path | None = None) -> str | None:
         task = candidates.pop()
         if task.parent != project / ".work":
             raise Refusal("task context is outside the workflow repository")
-        if mutation or status_mutation:
+        if mutation:
             # Record the scoped refusal; transitions own status, preserving all other text.
             try:
                 decide(task, "direct-status-mutation", home=home)
@@ -1806,13 +1907,6 @@ def hook(payload: dict, *, home: Path | None = None) -> str | None:
             raise Refusal(
                 "use phase_gate.py transition; direct status mutation is refused"
             )
-        if script:
-            if script["program"].strip("\"'").endswith("task_record.py") and re.match(
-                r"\s+(?:render|trailers)\b", script["arguments"]
-            ):
-                decide(task, "finish", home=home)
-            # Implementation, checks and pruning also enforce their own preconditions.
-            return None
         action = "implement" if launch else "finish"
         if launch and launch_role == "task-flow:checker":
             action = "baseline" if status(task)[1]["round"] == 0 else "check"
@@ -1847,37 +1941,6 @@ def hook_main() -> int:
         print(reason, file=sys.stderr)
         return 2
     return 0
-
-
-def status_write(command: str) -> bool:
-    """Return whether a shell command that names `status.md` may write it.
-
-    Writer words count anywhere. Each output redirection is harmless only when its
-    target is a file-descriptor duplication, `$null`, or a literal path that does not
-    name `status.md`; any other redirect, including a missing or non-literal target,
-    counts as a write (fail closed).
-    """
-    if "status.md" not in command:
-        return False
-    if re.search(
-        r"\b(Set-Content|Add-Content|Out-File|sed|perl|python|python3|tee)\b",
-        command,
-        re.IGNORECASE,
-    ):
-        return True
-    for redirect in re.finditer(
-        r"(?:\d+|\*|&)?>>?\|?\s*"
-        r"(?P<target>&(?:\d+|-)(?=$|[\s;&|<>()])|\"[^\"]*\"|'[^']*'|[^\s;&|<>()]+)?",
-        command,
-    ):
-        target = redirect["target"]
-        if target is None:
-            return True
-        if re.fullmatch(r"&(?:\d+|-)", target) or target.casefold() == "$null":
-            continue
-        if re.search(r"[$`%({]", target) or "status.md" in target:
-            return True
-    return False
 
 
 def main(argv: list[str] | None = None) -> int:

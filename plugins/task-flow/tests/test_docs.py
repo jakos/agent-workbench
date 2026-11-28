@@ -534,7 +534,7 @@ class DocumentationTest(unittest.TestCase):
 
     def test_dead_ends_audit_rejects_bad_reference(self) -> None:
         original = DEAD_ENDS.read_text(encoding="utf-8")
-        reference = "`plugins/task-flow/scripts/epics.py:931`"
+        reference = "`plugins/task-flow/scripts/epics.py:947`"
         self.assertIn(reference, original)
         for bad in (
             "`plugins/task-flow/scripts/epics.py:999999`",
