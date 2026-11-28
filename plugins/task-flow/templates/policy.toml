@@ -23,13 +23,6 @@
 # [autopilot]
 # mode = "semi" # semi | full; flags may only reduce autonomy
 
-# Delivery reporting is explicit; no automatic publication hook.
-# [metrics]
-# enabled = false
-# tag_prefix = "task-flow-"
-# weeks = 7 # 1..52 contiguous seven-day UTC buckets
-# incident_path = "" # optional repository-relative ledger path
-
 # Project-only opt-in; all four keys are required. Never put a token here.
 # [publish]
 # enabled = false

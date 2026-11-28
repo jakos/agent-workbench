@@ -285,7 +285,7 @@ environment; a sandbox error never starts a host command. Existing per-runner ti
 and exit conventions remain unchanged.
 
 For this repository, full shared-list parity still applies: `.claude/task-flow.md`
-and `.claude/task-flow.release.toml` retain the same ordered 31 commands, including
+and `.claude/task-flow.release.toml` retain the same ordered 28 commands, including
 both pinned Ruff checks and plugin validation. `verify.py` refuses disagreement,
 missing, duplicate or stale test entries and self-reference before execution.
 
@@ -786,7 +786,7 @@ completed, and that the `## Tasks` table matches the epic's rows and dependencie
      from the task's current phase. Never rebase an already started task.
      Every within-task stop (BLOCKED, APPROVED, no progress, round cap) and "never stop
      early" apply unchanged and end only that task. On `review-approved` follow Phase:
-     finish steps 1–4, 6 and 7, and replace step 5 with: no push, no PR, keep the worktree,
+     finish steps 1–3, 5 and 6, and replace step 4 with: no push, no PR, keep the worktree,
      ask nothing; these go into `report.md`. After every subagent call add its
      `total_tokens` to the task's `Tokens used`; that column stays Claude subagents only,
      an external implementer round (Phase: implement, step 3d) adds nothing to it. After
@@ -992,27 +992,9 @@ All `epics.py` calls run from the repository root:
 ## Phase: finish — /task-flow:task-finish
 
 1. Refuse unless `last-verdict: APPROVED`.
-2. **SDLC status refresh (opt-in, before summary and commit).** When the selected
-   worktree (or the repository root when `worktree: none`) contains
-   `docs/task-flow/sdlc-status.toml`, run from the repository root, in the background,
-   and wait:
-   `uv run --quiet --script "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc_status.py" finish --repo <abs worktree | abs repository root> --task-file <abs .work/<id>/task.md>`
-   The script validates the whole batch declared by the optional
-   `- SDLC criteria closed by this task: <stage>/<criterion>[, ...]` bullet of
-   `task.md` before changing anything, marks those criteria done in the source,
-   re-renders the `sdlc:status` block of `README.md` and the page
-   `docs/task-flow/ai-native-sdlc.md`, and re-checks them. Exit 0: continue — name the
-   changed source, README block and page in `summary.md` and commit them together with
-   the task's change. Any non-zero exit: show stderr and end the command without
-   changing `status.md` — a validation failure stops finish before the commit (a
-   precondition, not a stop; fix and run the same command again). With no source file
-   or no declaration the script is a byte-for-byte no-op and changes nothing, and
-   repeated finish is idempotent. A repository without `docs/task-flow/sdlc-status.toml`
-   skips this step entirely.
-3. Write `summary.md` with the fixed headings of the summary contract (SKILL.md →
+2. Write `summary.md` with the fixed headings of the summary contract (SKILL.md →
    summary.md): `## Goal`, `## Changes`, `## Verification`, `## Rounds`,
-   `## Out of scope` — goal, what changed (files — including any SDLC status files
-   from step 2), how each criterion was verified, rounds taken, anything left out of
+   `## Out of scope` — goal, what changed (files), how each criterion was verified, rounds taken, anything left out of
    scope.
    For tasks enabled at their recorded base, put the current validated review's
    risk, why and attention list first within `## Goal`, immediately after the summary
@@ -1020,7 +1002,7 @@ All `epics.py` calls run from the repository root:
    review; never ask an agent to reassess. Missing review means unavailable.
    Keep the six fixed summary headings (title plus five sections) unchanged.
    Disabled tasks keep the existing summary instructions.
-4. **Task record (opt-in, before the commit).** When the selected worktree (or the
+3. **Task record (opt-in, before the commit).** When the selected worktree (or the
    repository root when `worktree: none`) contains `.claude/task-flow.records.toml`
    with `[records] enabled = true`, run from the repository root, in the background,
    and wait:
@@ -1042,37 +1024,39 @@ All `epics.py` calls run from the repository root:
    the old procedure unchanged — no extra approval gate. Record generation never
    commits, pushes, opens a PR, contacts a model or prunes; it reads only the root
    task artifacts listed in SKILL.md → Task records.
-5. Propose a conventional commit message and a PR description built from `summary.md`
-   (plus the trailer block of step 4 when it produced one). For enabled tasks the
+4. Propose a conventional commit message and a PR description built from `summary.md`
+   (plus the trailer block of step 3 when it produced one). For enabled tasks the
    proposed PR description opens its substantive content with the same current-round
    risk, why and attention list from the validated review, before the goal or changes.
    Without a review report unavailable. Do not reassess risk or add an approval gate.
    This step proposes text; publication still requires the existing separate question.
-6. Commit on the task branch (in the worktree) — allowed without asking unless the
-   config says otherwise — including the staged `docs/tasks/<id>.md` from step 4.
+5. Commit on the task branch (in the worktree) — allowed without asking unless the
+   config says otherwise — including the staged `docs/tasks/<id>.md` from step 3.
    For configured policy and a task worktree, use `phase_gate.py finish-commit
    --task-dir <absolute-task-dir> --message-file <message-file>` after staging the
    reviewed changes and deterministic finish files. Show the commit.
-7. With a policy file, call `policy.py decide push` and `policy.py decide pr`
+6. With a policy file, call `policy.py decide push` and `policy.py decide pr`
    with the project and isolation arguments from Policy. Exit 0 permits the action;
    exit 1 asks first; exit 2 refuses. Without a file, use Finish as today.
    Ask before removing the worktree unless Finish allows it.
-8. Phase `done`.
-9. **Prune** (not asked): from the repository root run
+7. Phase `done`.
+8. **Prune** (not asked): from the repository root run
    `uv run --quiet --script "${CLAUDE_PLUGIN_ROOT}/scripts/prune_task.py" .work/<id>` and
    show its output. Every top-level `.md` file stays (task, plan, status, summary, checks,
    reviews) and so do the `impl-*.json` files and the final `role-*.json` metrics of
    external role invocations (only their scratch/progress files are pruned), everything
    else in the folder is deleted, and `worktree/` is left to the
-   worktree question in step 5. If the script exits non-zero, show stderr: exit 2 means it
+   worktree question in step 4. If the script exits non-zero, show stderr: exit 2 means it
    refused and deleted nothing, exit 1 means some entries (`failed: <name>`) could not be
    removed and the rest was pruned. Do not retry or delete by hand.
 
 ### Trusted publication handoff (project opt-in)
 
+Frozen since task-flow 0.20.0: no new features; fixes only.
+
 Without `[publish] enabled = true` in project policy, follow the finish steps above
 unchanged. With opt-in, the existing local finish sequence still runs, including
-the finish gate, deterministic SDLC refresh, summary, record and trailers, and commit.
+the finish gate, summary, record and trailers, and commit.
 Require records enabled and a validated current review with Human attention. The
 review transition must have captured `publication-review-<n>.md` before reviewer
 launch. Missing evidence refuses publication; never manufacture a snapshot after
@@ -1081,7 +1065,7 @@ review. No arbitrary source edits are allowed after that snapshot.
 After the local commit, the token-free orchestrator runs
 `uv run --script plugins/task-flow/scripts/publish_task.py prepare --task-dir <absolute-task-dir>`
 and shows `publication-request.md` and its digest. This replaces direct push/PR
-execution in finish step 7 for opted-in tasks. Plan approval grants neither push nor
+execution in finish step 6 for opted-in tasks. Plan approval grants neither push nor
 PR creation. Each action uses its own current policy decision or a human grant from
 `grant-push` / `grant-pr` with the same `--task-dir` in a separate interactive
 terminal. These grants bind the request digest, including attempt, plan, reviewed

@@ -171,7 +171,8 @@ workers = 1                            # independent checks; 1 keeps dependent c
 reviewer_independence = "warn"           # warn, different-model or different-provider
 command_timeout_seconds = 600           # per verification command run by scripts/gates.py (default 600)
 
-# Opt-in command sandbox (scripts/sandbox.py), disabled in the shipped template. Only the
+# Opt-in command sandbox (scripts/sandbox.py), disabled in the shipped template. Frozen
+# since task-flow 0.20.0: no new features; fixes only. Only the
 # PROJECT file may set it (<repo-root>/.claude/task-flow.models.toml); a [sandbox] table in
 # the user file is an error. When enabled, the API-loop implementer's run_command and
 # post_edit commands and the script checker's verification commands run in a container: no network, a non-root user, a read-only root, only

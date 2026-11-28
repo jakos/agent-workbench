@@ -39,7 +39,6 @@ PROTECTED_SCRIPTS = frozenset(
         "publish_task.py",
         "release.py",
         "role_run.py",
-        "sdlc_status.py",
         "task_record.py",
     }
 )

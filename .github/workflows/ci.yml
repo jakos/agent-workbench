@@ -62,7 +62,6 @@ jobs:
           cache-dependency-glob: |
             plugins/task-flow/scripts/*.py
             plugins/task-flow/tests/*.py
-            plugins/task-flow/bench/*.py
 
       - name: Install Python 3.14
         run: uv python install 3.14.7

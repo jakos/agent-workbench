@@ -172,7 +172,7 @@ class DocumentationTest(unittest.TestCase):
                     "input order",
                     "Dependent commands require `workers = 1`",
                     "full shared-list parity",
-                    "31 commands",
+                    "28 commands",
                 ):
                     self.assertIn(phrase, text)
         template = (plugin / "templates/models.toml").read_text(encoding="utf-8")
@@ -641,8 +641,8 @@ class DocumentationTest(unittest.TestCase):
                 "[External](https://example.invalid/missing.md#missing)\n"
                 "```markdown\n[Example](missing.md)\n```\n"
                 "~~~markdown\n[Example](missing.md)\n~~~\n"
-                "`docs/task-flow/sdlc-status.toml` config; "
-                "`docs/task-flow/ai-native-sdlc.md` output; `docs/tasks/<id>.md` record.\n",
+                "`docs/example.toml` config; "
+                "`docs/example/output.md` output; `docs/tasks/<id>.md` record.\n",
                 encoding="utf-8",
             )
             self.assert_links([page])

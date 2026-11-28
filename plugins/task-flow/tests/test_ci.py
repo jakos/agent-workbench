@@ -111,7 +111,7 @@ class RealRepoListTest(unittest.TestCase):
         gate = verify.gate_argvs(ROOT)
         self.assertEqual(verify.parity_problems(checks, gate), [])
         self.assertEqual(verify.test_guard_problems(checks, ROOT), [])
-        self.assertEqual(len(checks), 31)
+        self.assertEqual(len(checks), 28)
         listed = verify.listed_tests(checks)
         inherited = [
             "autopilot",
@@ -129,7 +129,6 @@ class RealRepoListTest(unittest.TestCase):
             "rules",
             "task_list",
             "ci",
-            "sdlc_status",
             "epics",
             "task_record",
             "cli_driver",
@@ -137,10 +136,8 @@ class RealRepoListTest(unittest.TestCase):
             "role_contracts",
             "risk",
             "policy",
-            "metrics",
             "phase_gate",
             "publish_task",
-            "pr_review",
             "sandbox",
         ]
         self.assertEqual(
@@ -162,7 +159,6 @@ class RealRepoListTest(unittest.TestCase):
         paths = [
             "plugins/task-flow/scripts",
             "plugins/task-flow/tests",
-            "plugins/task-flow/bench",
         ]
         self.assertEqual(
             ruff,

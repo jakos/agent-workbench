@@ -6,8 +6,3 @@ auto_extra_rounds = 1
 auto_epic_retry = 1
 auto_torn_tombstone = 1
 
-[metrics]
-enabled = false
-tag_prefix = "task-flow-"
-weeks = 7
-incident_path = ""

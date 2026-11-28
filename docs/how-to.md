@@ -109,13 +109,13 @@ the capability is implemented, not that every repository has enabled it.
 | --- | --- | --- |
 | Foundation — Finished | `ci-github-actions`, `task-record-in-git`, `task-epics`: done | `.github/workflows/ci.yml`, `plugins/task-flow/scripts/task_record.py`, `plugins/task-flow/scripts/epics.py` |
 | Roles / CLI drivers — Finished | `cli-implementer-driver`, `external-role-delegation`, `implementer-model-routing`, `external-review-backlog`: done | `plugins/task-flow/scripts/models.py`, `plugins/task-flow/scripts/cli_driver.py`, `plugins/task-flow/scripts/role_run.py`; the benchmark harness was removed in favour of public model data |
-| Control — Finished | `review-risk-flags`, `policy-config`, `enforce-gates-hooks`, `delivery-metrics`: done | `plugins/task-flow/scripts/risk.py`, `plugins/task-flow/scripts/policy.py`, `plugins/task-flow/scripts/phase_gate.py`, `plugins/task-flow/scripts/metrics.py` |
-| Review / publication — Finished | `agent-pr-path`, `pr-review-ci`: done | `plugins/task-flow/scripts/publish_task.py`, `plugins/task-flow/scripts/pr_review.py`, `.github/workflows/pr-review.yml`; both capabilities are opt-in |
+| Control — Finished | `review-risk-flags`, `policy-config`, `enforce-gates-hooks`, `delivery-metrics`: done, removed in 0.20.0 as unused | `plugins/task-flow/scripts/risk.py`, `plugins/task-flow/scripts/policy.py`, `plugins/task-flow/scripts/phase_gate.py` |
+| Review / publication — Finished | `agent-pr-path`: done (frozen since 0.20.0); `pr-review-ci`: done, removed in 0.20.0 as unused | `plugins/task-flow/scripts/publish_task.py`; publication is opt-in |
 | Command sandboxing — Finished | `command-sandbox`: done | `plugins/task-flow/scripts/sandbox.py`, `plugins/task-flow/tests/test_sandbox.py` |
 | Whole-session isolation — Waiting / unfinished | `unattended-isolation-2`: planned, awaiting approval; replaces `unattended-isolation`, stranded at checking round 1 | No delivered whole-session boundary; `plugins/task-flow/scripts/sandbox.py` covers script-launched commands only |
 | Quality / design — Planned | `ci-scheduled-evals`, `designer-stage`, `designer-ui-mode`: new | Future work builds on `plugins/dev-baseline/evals/` and `.github/workflows/ci.yml`; these features are not delivered |
 | Release CI — Planned | `release-pipeline-ci`: new | Local release exists in `plugins/task-flow/scripts/release.py`; a CI release pipeline remains planned |
-| Maintenance / adoption — Planned | `maintain-signal-watch`, `task-intake`, `regression-from-escapes`, `repo-adoption-kit`: new | Existing `plugins/task-flow/scripts/metrics.py` supplies measurement, not the planned maintenance/intake loop |
+| Maintenance / adoption — Planned | `maintain-signal-watch`, `task-intake`, `regression-from-escapes`, `repo-adoption-kit`: new | No measurement script since 0.20.0; the planned maintenance/intake loop starts from scratch |
 | Deployment — Human decision | No implementation task scheduled | No deployment adapter delivered |
 
 The isolation epic explicitly depends on completed command sandboxing before the
