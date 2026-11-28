@@ -4,8 +4,9 @@
 # ///
 """Task-flow's denial rules in one place, shared by scripts/guard.py and scripts/implement.py.
 
-`guard.py` (the PreToolUse hook) calls `check_command` / `check_write` with the Claude
-subagent's role; `implement.py` (the external implementer) calls them with the
+`guard.py` (its `role_denial` runs inside the single PreToolUse hook process,
+`phase_gate.py hook`) calls `check_command` / `check_write` with the Claude subagent's
+role; `implement.py` (the external implementer) calls them with the
 `external-implementer` role. Both callers are therefore held to the same rules by one
 implementation. Each function returns None to allow the call, or the denial reason as
 plain text; the callers add their own prefix (`task-flow: ` in the hook's

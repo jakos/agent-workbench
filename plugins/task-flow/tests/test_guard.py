@@ -86,6 +86,25 @@ GUARD_SMOKE_CASES = (
 )
 PHASE_GATE_SMOKE_CASES = (
     (b"{", 2, "payload unavailable"),
+    # The single PreToolUse process also applies guard.py's role rules.
+    (
+        {
+            "tool_name": "Write",
+            "agent_type": "task-flow:reviewer",
+            "tool_input": {"file_path": "src/a.py"},
+        },
+        2,
+        "task-flow: ",
+    ),
+    (
+        {
+            "tool_name": "Write",
+            "agent_type": "task-flow:reviewer",
+            "tool_input": {"file_path": ".work/t1/notes.md"},
+        },
+        0,
+        "",
+    ),
     (
         {
             "tool_name": "Bash",
@@ -144,7 +163,7 @@ def smoke_bytes(payload: dict | bytes) -> bytes:
 class GuardTest(unittest.TestCase):
     def test_hook_smoke_case_budget(self) -> None:
         self.assertEqual(len(GUARD_SMOKE_CASES), 6)
-        self.assertEqual(len(PHASE_GATE_SMOKE_CASES), 6)
+        self.assertEqual(len(PHASE_GATE_SMOKE_CASES), 8)
 
     def test_guard_entrypoint_smoke(self) -> None:
         for payload, expected in GUARD_SMOKE_CASES:
@@ -432,6 +451,10 @@ class WorkflowHookTest(GateFixture):
                     self.assertEqual(hook.get("onFailure"), "block")
         for entry in config["hooks"]["PreToolUse"]:
             self.assertIn("NotebookEdit", entry["matcher"])
+        # One PreToolUse process: phase_gate.py hook also runs guard.role_denial.
+        handlers = [h for e in config["hooks"]["PreToolUse"] for h in e["hooks"]]
+        self.assertEqual(len(handlers), 1)
+        self.assertIn("phase_gate.py", " ".join(handlers[0]["args"]))
         payload = {
             **MAIN_LAUNCH,
             "cwd": str(self.project),

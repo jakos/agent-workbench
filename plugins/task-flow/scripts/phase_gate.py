@@ -23,6 +23,7 @@ import policy
 import role_contracts
 import signed_approval
 import workflow_lock
+from guard import role_denial
 from rules import witness_command, witness_write
 
 PHASES = {
@@ -1492,6 +1493,14 @@ def hook_main() -> int:
     try:
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         reason = hook(payload)
+        if (
+            reason is None
+            and isinstance(payload, dict)
+            and payload.get("hook_event_name", "PreToolUse") != "UserPromptSubmit"
+        ):
+            # The one PreToolUse process also applies the role rules of guard.py.
+            denial = role_denial(payload)
+            reason = f"task-flow: {denial}" if denial else None
     except (ValueError, TypeError, OSError):
         reason = "workflow hook payload unavailable"
     if reason:

@@ -183,7 +183,7 @@ task, and no enforcement is loosened by this page.
 
 ### DE19: Hooks block every tool call when uv is slow
 - Incident: none
-- Enforced at: `plugins/task-flow/hooks/hooks.json:24`, `plugins/task-flow/hooks/hooks.json:25`, `plugins/task-flow/hooks/hooks.json:36`
+- Enforced at: `plugins/task-flow/hooks/hooks.json:24`, `plugins/task-flow/hooks/hooks.json:25`
 - How it blocks: two `uv run --script` hooks run before every Edit, Write and shell call with a 15 second timeout and `onFailure: block`; with a cold uv cache (Python 3.14 to download) or a slow machine they time out and the tool call is blocked, including the shell call that would warm the cache; found by reading, not observed.
 - Automatic run: partly — a warm cache passes; a cold one blocks until a human warms it.
 - Remedy: have `task-doctor` warm the cache and report hook latency, and merge the two PreToolUse hooks into one process; keep `onFailure: block`.
@@ -202,7 +202,7 @@ the task worktree (the branch being changed).
 
 | Phase | Governing copy | Evidence |
 | --- | --- | --- |
-| hooks | installed plugin | `plugins/task-flow/hooks/hooks.json:23`, `plugins/task-flow/hooks/hooks.json:35` |
+| hooks | installed plugin | `plugins/task-flow/hooks/hooks.json:23` |
 | plan | installed plugin (agent and runner), root checkout (`.claude/task-flow.md`) | `plugins/task-flow/skills/workflow/orchestration.md:296`, `plugins/task-flow/agents/planner.md:14` |
 | approve | installed plugin (hook and gate), root checkout (policy file) | `plugins/task-flow/scripts/phase_gate.py:1256`, `plugins/task-flow/scripts/phase_gate.py:805` |
 | baseline | installed plugin (runner), task worktree (tests at the base) | `plugins/task-flow/skills/workflow/orchestration.md:348`, `plugins/task-flow/skills/workflow/orchestration.md:357` |
