@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.21.1 - 2026-11-29
+
+### Fixes
+
+- fix(task-flow): gate in-place tasks on their own task branch; new `phase_gate.py create-branch` and doctor `in-place tasks` row (1e42d77)
+
+### Other
+
+- docs: describe task-flow 0.21.1 in `docs/task-flow-0.21.1.md`
+
 ## 0.21.0 - 2026-11-29
 
 ### Features
