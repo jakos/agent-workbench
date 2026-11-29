@@ -29,6 +29,8 @@ SCHEMA = "approval-witness/1"
 DIRECTORY = ".approval-witnesses"
 ROOT_VARIABLE = "TASK_FLOW_WITNESS_DIR"
 VALID_SECONDS = 300
+ACTIONS = ("approve", "grant", "close")
+COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
 class Refusal(ValueError):
@@ -54,10 +56,7 @@ def root() -> Path:
 
 
 def location(task: Path, action: str) -> Path:
-    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", task.name) or action not in (
-        "approve",
-        "grant",
-    ):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", task.name) or action not in ACTIONS:
         raise Refusal("invalid witness task or action")
     project = task.parent.parent
     return root() / repository(project)[:16] / f"{task.name}-{action}.json"
@@ -115,6 +114,9 @@ def validate(value: object, *, now: datetime) -> dict:
         "issued",
         "nonce",
     }
+    # A close witness also binds the full id of the commit that landed by hand.
+    if isinstance(value, dict) and value.get("action") == "close":
+        keys.add("commit")
     if not isinstance(value, dict) or set(value) != keys:
         raise Refusal("malformed authorization witness")
     if (
@@ -130,13 +132,15 @@ def validate(value: object, *, now: datetime) -> dict:
             )
         )
         or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", value["task"])
-        or value["action"] not in ("approve", "grant")
+        or value["action"] not in ACTIONS
         or type(value["ceiling"]) is not int
         or (
-            value["ceiling"] != 0
-            if value["action"] == "approve"
-            else value["ceiling"] < 1
+            value["ceiling"] < 1
+            if value["action"] == "grant"
+            else value["ceiling"] != 0
         )
+        or value["action"] == "close"
+        and not COMMIT.fullmatch(value["commit"])
         or value["channel"] != "user-prompt"
         or not isinstance(value["session"], str)
         or not value["session"].strip()
@@ -165,12 +169,15 @@ def issue(
     *,
     channel: str,
     session: str | None,
+    commit: str | None = None,
     now: datetime | None = None,
 ) -> None:
     """Publish a fresh witness atomically while the caller holds the task lock."""
     instant = now if now is not None else datetime.now(UTC)
+    bound = {"commit": commit} if action == "close" else {}
     value = validate(
         {
+            **bound,
             "schema": SCHEMA,
             "repository": repository(task.parent.parent),
             "task": task.name,
@@ -206,6 +213,7 @@ def consume(
     attempt: str,
     ceiling: int,
     *,
+    commit: str | None = None,
     now: datetime | None = None,
 ) -> dict:
     """Burn before audit/status publication. A failed operation needs fresh evidence."""
@@ -224,9 +232,12 @@ def consume(
                 "attempt": attempt,
                 "ceiling": ceiling,
             }
+            if action == "close":
+                expected["commit"] = commit
             if any(value[key] != wanted for key, wanted in expected.items()):
                 raise Refusal(
-                    "authorization witness does not match current task, plan, attempt, action or ceiling"
+                    "authorization witness does not match current task, plan, attempt, "
+                    "action, ceiling or commit"
                 )
             consumed = path.parent / ("consumed-" + value["nonce"] + ".json")
             if consumed.exists():

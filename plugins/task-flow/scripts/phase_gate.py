@@ -50,6 +50,8 @@ EDGES = {
     "checking": {"reviewing"},
     "reviewing": {"implementing", "review-approved", "escalated"},
     "review-approved": {"done"},
+    # `close --landed` moves blocked and escalated to done only, with the user's
+    # evidence and a commit on the base; no ordinary transition takes these edges.
     "blocked": set(),
     "escalated": {"implementing"},
     "done": set(),
@@ -67,6 +69,9 @@ FIELDS = {
     "last-verdict",
 }
 SCHEMA = "phase-gate/1"
+# Phases a task closed by hand may leave: stopped tasks whose work landed elsewhere.
+CLOSABLE = ("escalated", "blocked")
+LANDED = "landed outside task-flow"
 
 
 class Refusal(ValueError):
@@ -127,7 +132,6 @@ def status(task: Path) -> tuple[str, dict]:
             "reviewing",
             "review-approved",
             "escalated",
-            "done",
         )
         and fields["round"] < 1
     ):
@@ -359,6 +363,7 @@ def parse_log(raw: bytes, task_id: str) -> list[dict]:
                 required,
                 required | {"rebase"},
                 required | {"authorization"},
+                required | {"authorization", "landed"},
                 required | {"merge"},
             )
             or event["schema"] != SCHEMA
@@ -409,13 +414,34 @@ def parse_log(raw: bytes, task_id: str) -> list[dict]:
                 or not re.fullmatch(r"[a-f0-9]{64}", evidence["reference"])
                 or event["source"] != "user"
                 or not event["allowed"]
-                or event["action"] not in ("approve", "grant")
+                or event["action"] not in ("approve", "grant", "close")
                 or any(
                     e.get("authorization", {}).get("reference") == evidence["reference"]
                     for e in entries
                 )
             ):
                 raise Refusal("invalid authorization reference")
+        if event["action"] == "close" and event["allowed"] != ("landed" in event):
+            raise Refusal("invalid landed evidence")
+        if "landed" in event:
+            landed = event["landed"]
+            if (
+                not isinstance(landed, dict)
+                or set(landed) != {"schema", "commit", "into"}
+                or landed["schema"] != "landed/1"
+                or event["action"] != "close"
+                or "authorization" not in event
+                or event["before"] is None
+                or event["before"]["phase"] not in CLOSABLE
+                or event["after"]
+                != {"phase": "done", "round": event["before"]["round"]}
+                or not isinstance(landed["commit"], str)
+                or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", landed["commit"])
+                or not isinstance(landed["into"], str)
+                or not landed["into"]
+                or any(c.isspace() for c in landed["into"])
+            ):
+                raise Refusal("invalid landed evidence")
         if "merge" in event:
             merged = event["merge"]
             if (
@@ -1367,6 +1393,52 @@ def merged_evidence(
     return {"schema": "merge/1", "commit": commit, "into": into}
 
 
+def landed_commit(task: Path, commit: str | None) -> str:
+    """Resolve the commit a user named for `close --landed` to its full id."""
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-fA-F]{4,64}", commit):
+        raise Refusal("close requires --landed with a commit id (4 to 64 hex digits)")
+    try:
+        return git_output(
+            task.parent.parent,
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            f"{commit.lower()}^{{commit}}",
+        )
+    except Refusal as exc:
+        raise Refusal(f"landed commit {commit} does not exist") from exc
+
+
+def landed_evidence(task: Path, base: str, commit: str) -> dict:
+    """Check that the recorded base branch contains `commit`, using exact local refs."""
+    if not local_branch(task, base):
+        raise Refusal(f"close requires the recorded base {base} as a local branch")
+    result = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(task.parent.parent),
+            "merge-base",
+            "--is-ancestor",
+            commit,
+            f"refs/heads/{base}",
+        ],
+        capture_output=True,
+        check=False,
+        timeout=45,
+    )
+    if result.returncode:
+        raise Refusal(f"landed commit {commit[:12]} is not on the recorded base {base}")
+    return {"schema": "landed/1", "commit": commit, "into": base}
+
+
+def landed_plan(task: Path) -> str:
+    """The plan a close binds to; a blocked or missing plan does not stop a close."""
+    path = task / "plan.md"
+    return read(path) if path.exists() else ""
+
+
 def rebase_history(event: dict) -> str:
     link = event["rebase"]
     return f"- {event['time']} rebase — {link['old_base']} → {link['new_base']}; phase gate"
@@ -1457,6 +1529,7 @@ def authorization_request(
     session: str,
     home: Path | None = None,
     signed: bool = False,
+    commit: str | None = None,
 ) -> dict | None:
     """Issue a prompt witness or prepare an unsigned request for the operator."""
     task = task.resolve()
@@ -1469,13 +1542,31 @@ def authorization_request(
         return
     with locked(task):
         text, state = status(task)
+        entries = log_entries(task)
+        identity = resolved_attempt(text, state, task, entries)
+        if action == "close":
+            if signed:
+                raise Refusal("close takes the user's prompt evidence only")
+            if state["phase"] not in CLOSABLE or ceiling != 0:
+                raise Refusal("close requires an escalated or blocked task")
+            full = landed_commit(task, commit)
+            landed_evidence(task, state["base"], full)
+            approval_witness.issue(
+                task,
+                action,
+                digest(landed_plan(task).encode("utf-8")),
+                identity,
+                0,
+                channel="user-prompt",
+                session=session,
+                commit=full,
+            )
+            return
         plan = read(task / "plan.md")
         validated = role_contracts.validate_plan(plan)
         if not validated.ok or validated.blocked:
             raise Refusal("invalid or blocked plan")
-        entries = log_entries(task)
         token = digest(plan.encode("utf-8"))
-        identity = resolved_attempt(text, state, task, entries)
         limit = round_limit(entries, identity, token, loaded)[0]
         if action == "approve":
             if (
@@ -1515,6 +1606,7 @@ def decide(
     message: str | None = None,
     base: str | None = None,
     signed_proof: tuple[Path, Path] | None = None,
+    landed: str | None = None,
 ) -> dict:
     """Record before returning permission; legacy repositories retain existing behaviour."""
     task = task.resolve()
@@ -1566,14 +1658,14 @@ def decide(
                     target,
                     state["phase"],
                 )
-                if freezing and not (task / "plan.md").exists():
-                    plan = ""
+                if action == "close" or freezing and not (task / "plan.md").exists():
+                    plan = landed_plan(task)
                 else:
                     plan = read(task / "plan.md")
                 event["plan"] = digest(plan.encode("utf-8"))
                 validated = role_contracts.validate_plan(plan)
                 if (
-                    action != "replan"
+                    action not in ("replan", "close")
                     and not freezing
                     and (not validated.ok or validated.blocked)
                 ):
@@ -1639,6 +1731,25 @@ def decide(
                             event["authorization"] = approval_witness.consume(
                                 task, action, event["plan"], event["attempt"], ceiling
                             )
+                elif action == "close":
+                    # Work finished and merged by hand: only the user closes the task,
+                    # and only with a commit the recorded base already contains.
+                    if source != "user" or signed_proof is not None:
+                        raise Refusal("close requires the user's prompt evidence")
+                    if state["phase"] not in CLOSABLE:
+                        raise Refusal("close requires an escalated or blocked task")
+                    event["ceiling"] = 0
+                    commit = landed_commit(task, landed)
+                    proof = landed_evidence(task, state["base"], commit)
+                    event["authorization"] = approval_witness.consume(
+                        task, action, event["plan"], event["attempt"], 0, commit=commit
+                    )
+                    event["landed"] = proof
+                    event["after"] = {"phase": "done", "round": state["round"]}
+                    result_text = history_line(
+                        replace_status(text, state, "done", state["round"]),
+                        f"{LANDED} — {commit[:12]} on {state['base']}; closed by user",
+                    )
                 elif action == "rebase":
                     authorize(entries, event, loaded, task)
                     event["ceiling"] = 0
@@ -1917,6 +2028,8 @@ def decide(
             except (ValueError, OSError) as exc:
                 event.pop("rebase", None)
                 event.pop("merge", None)
+                event.pop("landed", None)
+                event.pop("authorization", None)
                 event["reason"] = str(exc)
                 event["after"] = event["before"]
                 policy_grant = None
@@ -1938,6 +2051,10 @@ def decide(
                 inbox.resolve_quietly(task.parent, task.name, "grant")
             elif action == "merge":
                 inbox.resolve_quietly(task.parent, task.name, "merge")
+            elif action == "close":
+                inbox.resolve_quietly(
+                    task.parent, task.name, "blocked", "grant", "merge"
+                )
             if policy_grant is not None:
                 inbox.resolve_quietly(task.parent, task.name, "grant")
             # The log parsed and the header matched it: any recover item is settled.
@@ -2092,6 +2209,28 @@ def hook(payload: dict, *, home: Path | None = None) -> str | None:
             r"/task-flow:task-(approve|grant) ([a-z0-9][a-z0-9-]*)(?: ([1-9][0-9]*))?",
             str(payload.get("prompt") or ""),
         )
+        closing = re.fullmatch(
+            r"/task-flow:task-close ([a-z0-9][a-z0-9-]*) ([0-9a-fA-F]{4,64})",
+            str(payload.get("prompt") or ""),
+        )
+        if event == "UserPromptSubmit" and closing:
+            if (
+                not isinstance(payload.get("session_id"), str)
+                or not session.strip()
+                or payload.get("agent_type")
+                or tool
+                or inputs
+            ):
+                return "workflow gate: authorization requires an exact real user command and session"
+            authorization_request(
+                project / ".work" / closing[1],
+                "close",
+                0,
+                session=session,
+                home=home,
+                commit=closing[2],
+            )
+            return None
         if event == "UserPromptSubmit" and authorization:
             action, task_id, raw_ceiling = authorization.groups()
             if (
@@ -2233,6 +2372,7 @@ def main(argv: list[str] | None = None) -> int:
             "transition",
             "approve",
             "grant",
+            "close",
             "recover",
             "note",
             "replan",
@@ -2257,8 +2397,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--signature", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--message-file", type=Path)
+    parser.add_argument("--landed", help="close: the commit the base already contains")
     args = parser.parse_args(argv)
     try:
+        if (args.landed is not None) != (args.action == "close"):
+            raise Refusal("--landed goes with close, and close requires --landed")
         proof = None
         if args.request_file is not None or args.signature is not None:
             if (
@@ -2325,6 +2468,7 @@ def main(argv: list[str] | None = None) -> int:
             message=args.message,
             base=args.base,
             signed_proof=proof,
+            landed=args.landed,
         )
         print(json.dumps(result, sort_keys=True))
         return 0

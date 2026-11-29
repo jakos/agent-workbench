@@ -71,6 +71,9 @@ Local checks, in fixed order (each is a plain function; every input is an argume
                           parsed as `epics.py validate` does; each one that fails ->
                           WARN with its first error and the validate command as the
                           fix; none or all valid -> PASS. Never FAIL.
+                          Then one `tasks` row, always PASS: the tasks under .work/
+                          counted per phase; done tasks closed with `phase_gate.py
+                          close --landed` are named as landed by hand.
   9. settings files        each existing .claude/settings.json,
                           .claude/settings.local.json and ~/.claude/settings.json must
                           parse as JSON -> PASS; one that does not -> FAIL (Claude Code
@@ -871,6 +874,28 @@ def check_epics(project_root: Path) -> Check:
     if not failing:
         return Check("epics", "PASS", f"{len(ids)} valid")
     return Check("epics", "WARN", "; ".join(failing), fixes)
+
+
+def check_tasks(project_root: Path) -> Check:
+    """Count tasks per phase; name the done tasks that landed by hand. Never WARN or FAIL."""
+    import task_list
+
+    work = project_root / ".work"
+    paths = sorted(work.glob("*/status.md")) if work.is_dir() else []
+    if not paths:
+        return Check("tasks", "PASS", "none")
+    loaded = [task_list.load_task(path, {}) for path in paths]
+    counts: dict[str, int] = {}
+    for task in loaded:
+        counts[task["phase"]] = counts.get(task["phase"], 0) + 1
+    landed = [t["id"] for t in loaded if t["shown"] == "done (landed by hand)"]
+    parts = []
+    for phase in sorted(counts, key=lambda p: (task_list.GROUPS.get(p, 3), p)):
+        part = f"{counts[phase]} {phase}"
+        if phase == "done" and landed:
+            part += f" ({len(landed)} landed by hand: {', '.join(landed)})"
+        parts.append(part)
+    return Check("tasks", "PASS", f"{len(loaded)}: " + ", ".join(parts))
 
 
 def settings_paths(project_root: Path, home: Path) -> list[Path]:
@@ -1699,6 +1724,7 @@ def main(argv: list[str] | None = None) -> int:
     checks.append(check_plugin_source(project, plugin_root, tracked))
     checks.append(check_project_config(project))
     checks.append(check_epics(project))
+    checks.append(check_tasks(project))
     if not codex:
         settings = settings_paths(project, home)
         checks += check_settings(settings)

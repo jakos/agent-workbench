@@ -217,6 +217,29 @@ itself. Opt-in push/PR execution uses the external trusted launcher in Phase: fi
 Release skips its approval gate only for `policy.py decide release` returning
 `auto (explicit)` (exit 0); every preset and legacy mode asks.
 
+### Closing a task that landed by hand
+
+When an escalated or blocked task's work was finished and merged outside task-flow,
+the user closes it with `/task-flow:task-close <task-id> <commit>`. This is the only
+way out of `blocked`, and the only way out of a no-progress escalation.
+
+| Requirement | Refused when |
+| --- | --- |
+| user prompt evidence, single-use, five minutes | missing, expired, replayed, or for another commit, plan or attempt; `--source policy` or `--auto` |
+| phase `escalated` or `blocked` | any other phase |
+| commit exists and the recorded base (a local branch) contains it or is it | unknown commit, a commit off the base, or a base that is not a local branch |
+| the task's operation lock | another task-flow operation owns the task |
+
+Consume with
+`uv run --script "${CLAUDE_PLUGIN_ROOT}/scripts/phase_gate.py" close --source user --landed <commit> --task-dir <absolute-task-dir>`.
+The gate records a `close` event with `landed: {schema: landed/1, commit, into}` in
+`gates.jsonl`, moves the task to `done` at its current round, writes
+`landed outside task-flow — <sha> on <base>; closed by user` to History, and resolves
+the task's `blocked`, `grant` and `merge` inbox items. `/task-flow:task-list` shows the
+phase as `done (landed by hand)`; `/task-flow:task-doctor`'s `tasks` row names it.
+The task has no APPROVED review, so `prune_task.py` refuses it: remove its worktree
+and branch by hand.
+
 ## Choosing each role's model
 
 In a dual-host project (with `.codex/task-flow.models.toml`), the rule is one task,
@@ -323,7 +346,7 @@ updates it. Kinds and the command each one names:
 
 The inbox grants nothing: every authority still needs its own typed command. The gate
 resolves the item when the matching event lands — approval, grant, re-plan, epic retry,
-recovery or recorded merge — by moving it to `.work/_inbox/resolved/`; `inbox.py resolve --task <id>
+recovery, recorded merge or a close of a task that landed by hand — by moving it to `.work/_inbox/resolved/`; `inbox.py resolve --task <id>
 --kind <kind>` does the same for a `question` or `release` the user settled. The user
 reads all open items with `/task-flow:task-inbox`.
 
@@ -625,7 +648,9 @@ cap` — goal, what each round changed, which criteria pass, what still fails wi
 reviewer's fix list, for no progress the repeated failing set, a recommendation), show it,
 write an inbox item — `grant` with the next ceiling for the round cap, `blocked` for no
 progress, whose stop no grant overrides — and end this task's run. The History line names the reason. The user may then edit the plan and run again;
-the round count restarts only when they say so.
+the round count restarts only when they say so. If they finish and merge the work by
+hand instead, they close the task with `/task-flow:task-close <id> <commit>` (see
+Closing a task that landed by hand).
 
 Resuming: `/task-flow:task-run <id>` continues from the phase in `status.md`.
 
