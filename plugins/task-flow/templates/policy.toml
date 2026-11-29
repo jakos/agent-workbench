@@ -8,6 +8,7 @@
 # push = "ask" # ask | auto
 # pr = "ask" # ask | auto
 # merge = "ask" # ask | auto-low-risk | auto; local fast-forward into the base after finish (project file only)
+# merge_with_remote = false # project file only: also fast-forward a base that tracks a remote (never pushes)
 # release = "ask" # ask | auto; auto requires this explicit key, never a preset
 # isolation_required = false # autonomous requires an active backend regardless
 # budget_tokens = 100000 # positive integer; absent means no policy limit

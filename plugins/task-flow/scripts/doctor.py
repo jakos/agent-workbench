@@ -933,6 +933,12 @@ def check_policy(project_root: Path, home: Path) -> Check:
             merge = "merge: off (publication delivers through pull requests)"
         else:
             merge = MERGE_STATE[loaded["values"]["merge"]]
+        if merge.startswith(("merge: active", "merge: asks")):
+            merge += (
+                "; a base that tracks a remote is fast-forwarded too (merge_with_remote)"
+                if loaded["values"]["merge_with_remote"]
+                else "; a base that tracks a remote is skipped"
+            )
         detail = merge + "; " + policy.table(loaded)
         finish = policy.finish_settings(project_root)
         if any(

@@ -317,7 +317,8 @@ updates it. Kinds and the command each one names:
 | `retry` | a failed epic member | `/task-flow:task-epic retry <epic-id> <id> --authorized` |
 | `release` | the release approval gate in an unattended run | `/task-flow:task-release --target <t>` |
 | `recover` | an unreadable gate log, or a status header that differs from it (written by `phase_gate.py` itself) | `phase_gate.py recover --source user` in a separate terminal for a torn log; restore the named header fields for a mismatch |
-| `merge` | `merge_task.py` did not fast-forward an approved task (policy asks, a parent is not merged, or a refusal) | `git switch <base> && git merge --ff-only task/<id>` (`git merge` when diverged), then `merge_task.py --task-dir .work/<id> --source user` to record it |
+| `merge` | `merge_task.py` did not fast-forward an approved task (policy asks, a parent is not merged, or a refusal) | `git switch <base>`, then `git merge --ff-only task/<id>` (`git merge` when diverged), then `merge_task.py --task-dir .work/<id> --source user` to record it |
+| `merge` (base tracks a remote) | the base branch has an upstream and the project policy does not set `merge_with_remote = true` | publish `task/<id>` through a pull request; do not merge it locally |
 | `question` | anything else only the user can answer | the answer's destination |
 
 The inbox grants nothing: every authority still needs its own typed command. The gate
@@ -1058,7 +1059,11 @@ All `epics.py` calls run from the repository root:
    `policy.py decide merge` allows it (`auto`; `auto-low-risk` only for a `risk: low`
    review), records `merged — <sha> into <branch>; source policy|user` in History and
    `gates.jsonl`, and closes the `merge` inbox item. It never creates a merge commit,
-   rebases, pushes or touches a remote. Exit 0: merged, already recorded, or
+   rebases, pushes or touches a remote. A base branch that tracks a remote
+   (`<base>@{upstream}`) is left alone with a `merge` inbox item to publish through a
+   PR (exit 1, not a failure), unless the project policy sets `merge_with_remote =
+   true`, which allows the local fast-forward but still never pushes. Exit 0: merged,
+   already recorded, or
    `merge: off` (no project policy file, or publication opt-in). Exit 1 `ask: …`: ask
    the user; only on their own yes in this conversation run it again with
    `--source user` (never in an unattended run); on no leave the branch. Other exit 1

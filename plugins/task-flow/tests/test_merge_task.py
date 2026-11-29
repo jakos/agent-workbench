@@ -119,15 +119,25 @@ class MergeFixture(unittest.TestCase):
             check=True,
         ).stdout.strip()
 
-    def policy(self, merge: str | None) -> None:
+    def policy(self, merge: str | None, extra: str = "") -> None:
         path = self.project / ".claude" / "task-flow.policy.toml"
         if merge is None:
             path.unlink(missing_ok=True)
             return
         path.parent.mkdir(exist_ok=True)
         path.write_text(
-            f'plan_approval = "auto"\nmerge = "{merge}"\n', encoding="utf-8"
+            f'plan_approval = "auto"\nmerge = "{merge}"\n{extra}', encoding="utf-8"
         )
+
+    def track_remote(self) -> Path:
+        """Make main track origin/main of a local bare repository, without pushing."""
+        remote = self.root / "remote.git"
+        self.git("init", "-q", "--bare", str(remote), cwd=self.root)
+        self.git("remote", "add", "origin", str(remote))
+        self.git("update-ref", "refs/remotes/origin/main", "refs/heads/main")
+        self.git("config", "branch.main.remote", "origin")
+        self.git("config", "branch.main.merge", "refs/heads/main")
+        return remote
 
     def decide(self, task: Path, action: str, **kwargs: object) -> dict:
         return gate.decide(task, action, home=self.home, **kwargs)
@@ -514,6 +524,64 @@ class MergeTest(MergeFixture):
             self.git("log", "--format=%s", "main").splitlines()[:2],
             ["feat: b", "feat: a"],
         )
+
+    def test_base_with_upstream_is_left_for_a_pr(self) -> None:
+        remote = self.track_remote()
+        task = self.finished("t1")
+        before = (self.tip("main"), self.git("rev-parse", "refs/remotes/origin/main"))
+        code, line = self.merge(task, unattended=True)
+        self.assertEqual(code, 1, line)
+        self.assertIn("tracks origin/main", line)
+        self.assertEqual(
+            (self.tip("main"), self.git("rev-parse", "refs/remotes/origin/main")),
+            before,
+        )
+        item = self.item(task).read_text(encoding="utf-8")
+        self.assertIn(
+            "base branch main tracks origin/main; publish this task through a PR", item
+        )
+        self.assertEqual(self.history(task), [])
+        # The user's yes does not override it either: only the project key does.
+        self.assertEqual(self.merge(task, source="user")[0], 1)
+        self.assertEqual(self.tip("main"), before[0])
+        self.assertEqual(self.git("for-each-ref", cwd=remote), "")
+
+    def test_configured_upstream_without_tracking_ref_still_counts(self) -> None:
+        self.track_remote()
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        task = self.finished("t1")
+        before = self.tip("main")
+        code, line = self.merge(task)
+        self.assertEqual(code, 1, line)
+        self.assertIn("tracks origin/main", line)
+        self.assertEqual(self.tip("main"), before)
+
+    def test_local_upstream_is_not_a_remote(self) -> None:
+        self.git("branch", "integration", "main")
+        self.git("config", "branch.main.remote", ".")
+        self.git("config", "branch.main.merge", "refs/heads/integration")
+        task = self.finished("t1")
+        code, line = self.merge(task)
+        self.assertEqual(code, 0, line)
+        self.assertEqual(self.tip("main"), self.tip("task/t1"))
+
+    def test_recorded_merge_rerun_after_upstream_is_set(self) -> None:
+        task = self.finished("t1")
+        self.assertEqual(self.merge(task)[0], 0)
+        self.track_remote()
+        self.assertEqual(self.merge(task), (0, "merge: already in main"))
+        self.assertFalse(self.item(task).exists())
+
+    def test_merge_with_remote_fast_forwards_without_pushing(self) -> None:
+        remote = self.track_remote()
+        self.policy("auto", "merge_with_remote = true\n")
+        task = self.finished("t1")
+        tracking = self.git("rev-parse", "refs/remotes/origin/main")
+        code, line = self.merge(task)
+        self.assertEqual(code, 0, line)
+        self.assertEqual(self.tip("main"), self.tip("task/t1"))
+        self.assertEqual(self.git("rev-parse", "refs/remotes/origin/main"), tracking)
+        self.assertEqual(self.git("for-each-ref", cwd=remote), "")
 
     def test_cli_internal_error_is_a_refusal(self) -> None:
         with patch.object(merge_task, "merge", side_effect=RuntimeError("boom")):

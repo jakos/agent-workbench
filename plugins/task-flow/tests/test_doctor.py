@@ -1045,6 +1045,13 @@ class PolicyDiagnosticsTest(DoctorTest):
             self.write(".claude/task-flow.policy.toml", f'merge = "{setting}"')
             row = doctor.check_policy(self.repo, self.home)
             self.assertTrue(row.detail.startswith(state), row.detail)
+            self.assertIn("a base that tracks a remote is skipped", row.detail)
+        self.write(
+            ".claude/task-flow.policy.toml", 'merge = "auto"\nmerge_with_remote = true'
+        )
+        row = doctor.check_policy(self.repo, self.home)
+        self.assertIn("fast-forwarded too (merge_with_remote)", row.detail)
+        self.assertIn("merge_with_remote = true [project]", row.detail)
         (self.repo / ".claude" / "task-flow.policy.toml").unlink()
         user_policy = self.home / ".claude" / "task-flow.policy.toml"
         user_policy.parent.mkdir(parents=True, exist_ok=True)

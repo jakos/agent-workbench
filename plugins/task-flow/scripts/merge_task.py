@@ -19,6 +19,9 @@ Run by the orchestrator from the repository root after the finish commit and
 - Target: the task's recorded `base:`. A base `task/<parent>` whose parent the gate
   recorded as merged follows that merge (`autopilot.merge_target`), so a stacked task
   lands in the same branch; while the parent is unmerged the task waits.
+- A target that tracks a remote (`<branch>@{upstream}`) is left alone and a `merge`
+  inbox item says to publish through a PR, unless the project policy sets
+  `merge_with_remote = true`; even then nothing is pushed.
 - Before Git moves, `phase_gate.py` checks the task (`merge-check`: gate log, plan
   approval, APPROVED review, recorded finish). Then a fast-forward only, in the root
   checkout: never a merge commit, rebase, force, push or remote. Uncommitted files the
@@ -30,7 +33,8 @@ Run by the orchestrator from the repository root after the finish commit and
 
 Exit 0: merged, already recorded, or merge off. Exit 1: not merged and nothing changed:
 `ask: …` (interactive: ask the user, rerun with `--source user` on yes), `parked: …`
-or `waits for …` (a `merge` inbox item was written in unattended runs). Exit 2:
+or `waits for …` (a `merge` inbox item was written in unattended runs, and in
+every run for a base that tracks a remote). Exit 2:
 refused, nothing changed; a `merge` inbox item names the command to merge by hand.
 Exit 3: Git ran but the outcome is not recorded; a `merge` inbox item says what to
 check.
@@ -88,6 +92,40 @@ def ancestor(project: Path, older: str, newer: str) -> bool:
     if result.returncode not in (0, 1):
         raise Refused("cannot compare the task branch with its base")
     return result.returncode == 0
+
+
+def upstream(project: Path, branch: str) -> str | None:
+    """The remote branch `branch` tracks, or None.
+
+    A configured upstream whose remote-tracking ref is missing still counts. A local
+    upstream (`branch.<b>.remote = .`, as `--track <local branch>` sets) is not a
+    remote, and neither is a merge setting without a remote, as Git itself reads it.
+    """
+    result = git(
+        project,
+        "rev-parse",
+        "--symbolic-full-name",
+        f"{branch}@{{upstream}}",
+        check=False,
+    )
+    name = result.stdout.strip()
+    if result.returncode == 0 and name.startswith("refs/remotes/"):
+        return name.removeprefix("refs/remotes/")
+    remote = git(
+        project, "config", "--get", f"branch.{branch}.remote", check=False
+    ).stdout.strip()
+    configured = git(
+        project, "config", "--get", f"branch.{branch}.merge", check=False
+    ).stdout.strip()
+    if remote and remote != "." and configured:
+        return f"{remote}/{configured.removeprefix('refs/heads/')}"
+    return None
+
+
+def contained(project: Path, branch: str, into: str) -> bool:
+    """Whether `into` already holds the task branch tip (nothing would move)."""
+    tip, base = commit_of(project, branch), commit_of(project, into)
+    return bool(tip and base and ancestor(project, tip, base))
 
 
 def split(output: str) -> list[str]:
@@ -241,6 +279,19 @@ def locked_merge(
                 f"merge task/{waiting}, then run {record}",
             )
         return 1, f"merge: waits for task/{waiting}"
+    try:
+        # A re-run or the record of a hand merge moves nothing: no upstream check.
+        remote = None if contained(project, branch, into) else upstream(project, into)
+    except (Refused, OSError, subprocess.SubprocessError) as exc:
+        return 2, f"merge refused: {exc}"
+    if remote and not loaded["values"]["merge_with_remote"]:
+        park(
+            task,
+            f"base branch {into} tracks {remote}; publish this task through a PR. "
+            f"{branch} was left alone.",
+            f"publish {branch} through a pull request into {remote}",
+        )
+        return 1, f"parked: base branch {into} tracks {remote}; publish through a PR"
     if source == "policy":
         try:
             decision = policy.decide(

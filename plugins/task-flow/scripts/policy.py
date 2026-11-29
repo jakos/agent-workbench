@@ -25,6 +25,7 @@ DEFAULTS = {
     "push": "ask",
     "pr": "ask",
     "merge": "ask",
+    "merge_with_remote": False,
     "release": "ask",
     "isolation_required": False,
     "budget_tokens": None,
@@ -59,6 +60,8 @@ RECOVERY_KEYS = (
     "auto_torn_tombstone",
 )
 RECOVERY_MAX = 2
+# Project-only booleans: no preset sets them and the user file refuses them.
+PROJECT_ONLY = (*RECOVERY_KEYS, "merge_with_remote")
 DOMAINS = {
     "plan_approval": ("ask", "auto-low-risk", "auto"),
     "push": ("ask", "auto"),
@@ -133,7 +136,7 @@ def parse(text: str) -> dict:
                 raise ConfigError(
                     "no_progress_stop: must be true; workflow stop is mandatory"
                 )
-        elif key == "isolation_required":
+        elif key in ("isolation_required", "merge_with_remote"):
             valid = type(value) is bool
         elif key in RECOVERY_KEYS:
             valid = type(value) is int and 0 <= value <= RECOVERY_MAX
@@ -168,8 +171,8 @@ def load(project: Path, home: Path) -> dict:
                 f"{source} policy: cannot read UTF-8 configuration"
             ) from None
         files.append({"source": source, "path": str(path.resolve())})
-        if source == "user" and any(key in data for key in RECOVERY_KEYS):
-            key = min(key for key in RECOVERY_KEYS if key in data)
+        if source == "user" and any(key in data for key in PROJECT_ONLY):
+            key = min(key for key in PROJECT_ONLY if key in data)
             raise ConfigError(f"{key}: project-only key; set it in the project policy")
         configured_publish = data.pop("publish", None)
         if source == "project" and configured_publish is not None:
