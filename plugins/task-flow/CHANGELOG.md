@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.22.0 - 2026-11-29
+
+### Features
+
+- feat(task-flow): close an escalated or blocked task whose work landed by hand with `/task-flow:task-close <id> <commit>` and `phase_gate.py close --landed`; the gate requires user prompt evidence and a commit on the recorded base, and resolves the task's `blocked`, `grant` and `merge` inbox items
+- feat(task-flow): task-list shows such a task as `done (landed by hand)`, and doctor has a `tasks` row that names it
+
+### Other
+
+- docs: describe task-flow 0.22.0 in `docs/task-flow-0.22.0.md`
+
 ## 0.21.1 - 2026-11-29
 
 ### Fixes

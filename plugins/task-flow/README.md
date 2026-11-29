@@ -8,6 +8,7 @@ A reviewed task workflow: plan, approve, implement, check, and review changes in
 /task-flow:task-run "<request>"
 /task-flow:task-approve <task-id>
 /task-flow:task-grant <task-id> <ceiling>
+/task-flow:task-close <task-id> <commit>
 /task-flow:task-status
 /task-flow:task-inbox
 /task-flow:task-finish

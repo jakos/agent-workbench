@@ -226,7 +226,15 @@ class ScriptTest(DoctorTest):
             self.assertTrue(
                 module in sys.stdlib_module_names
                 or module
-                in {"models", "policy", "phase_gate", "sandbox", "epics", "__future__"},
+                in {
+                    "models",
+                    "policy",
+                    "phase_gate",
+                    "sandbox",
+                    "epics",
+                    "task_list",
+                    "__future__",
+                },
                 f"non-stdlib import: {module}",
             )
 

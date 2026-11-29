@@ -16,7 +16,9 @@ timestamp first, task id):
 - group 3, unrecognised: missing or unknown phase
 - group 4, finished: done
 
-The Epic column shows the epic a task belongs to (`-` when none). A missing or
+A task closed with `phase_gate.py close --landed` shows the phase `done (landed by
+hand)`: its work was finished and merged outside task-flow. The Epic column shows the
+epic a task belongs to (`-` when none). A missing or
 unparsable History timestamp sorts after every dated row of its group.
 Stdlib only, started by `uv run --script`, so it runs on macOS, Linux and Windows.
 """
@@ -45,12 +47,15 @@ GROUPS = {
 }
 UNRECOGNISED = 3
 FAR_FUTURE = datetime.max.replace(tzinfo=UTC)
+# The History note phase_gate.py writes when `close --landed` closes a task.
+LANDED = "landed outside task-flow"
 
 
 def parse_status(text: str) -> dict:
     """Pull the header fields and the last History bullet out of a status.md."""
     fields: dict[str, str] = {}
     last_bullet: str | None = None
+    landed = False
     section = "header"
     for line in text.splitlines():
         if line.startswith("## "):
@@ -62,7 +67,8 @@ def parse_status(text: str) -> dict:
                 fields.setdefault(key.strip(), value.strip())
         elif section == "history" and line.startswith("- "):
             last_bullet = line[2:].strip()
-    return {"fields": fields, "history": last_bullet}
+            landed = landed or f" {LANDED} — " in line
+    return {"fields": fields, "history": last_bullet, "landed": landed}
 
 
 def parse_time(bullet: str | None) -> datetime | None:
@@ -82,14 +88,16 @@ def load_task(path: Path, epic_of: dict[str, str]) -> dict:
     try:
         parsed = parse_status(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError):
-        parsed = {"fields": {}, "history": None}
+        parsed = {"fields": {}, "history": None, "landed": False}
     fields = parsed["fields"]
     phase = fields.get("phase") or "?"
+    shown = "done (landed by hand)" if phase == "done" and parsed["landed"] else phase
     moment = parse_time(parsed["history"])
     return {
         "id": task_id,
         "epic": epic_of.get(task_id, "-"),
         "phase": phase,
+        "shown": shown,
         "round": fields.get("round") or "?",
         "verdict": fields.get("last-verdict") or "?",
         "history": parsed["history"] or "?",
@@ -207,7 +215,7 @@ def main() -> int:
             cells = (
                 t["id"],
                 t["epic"],
-                t["phase"],
+                t["shown"],
                 t["round"],
                 t["verdict"],
                 t["history"],

@@ -2640,5 +2640,200 @@ class InPlaceBranchTest(GateFixture):
         self.assertEqual(self.head(), "main")
 
 
+class LandedCloseTest(GateFixture):
+    """`close --landed`: a stopped task whose work was merged by hand becomes done."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        git = [
+            "git",
+            "-C",
+            str(self.project),
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "core.autocrlf=false",
+        ]
+        subprocess.run(
+            ["git", "init", "-q", "-b", "main", str(self.project)], check=True
+        )
+        (self.project / "a.txt").write_bytes(b"a\n")
+        subprocess.run([*git, "add", "a.txt"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "landed"], check=True)
+        self.landed = self.rev("HEAD")
+        subprocess.run([*git, "switch", "-q", "-c", "side"], check=True)
+        subprocess.run(
+            [*git, "commit", "-q", "--allow-empty", "-m", "side"], check=True
+        )
+        self.side = self.rev("HEAD")
+        subprocess.run([*git, "switch", "-q", "main"], check=True)
+
+    def rev(self, name: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(self.project), "rev-parse", name],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    def escalate(self) -> None:
+        self.config.write_text("max_rounds = 1\n", encoding="utf-8")
+        self.start()
+        self.evidence(1)
+        self.review(1, "CHANGES_REQUESTED", failed_ac=True)
+        self.set_state("reviewing", 1)
+        self.call("transition", target="escalated")
+
+    def prompt(self, commit: str, **changes: object) -> str | None:
+        return gate.hook(
+            {
+                **PROMPT,
+                "cwd": str(self.project),
+                "prompt": f"/task-flow:task-close t1 {commit}",
+                **changes,
+            },
+            home=self.home,
+        )
+
+    def close(self, commit: str, source: str = "user") -> dict:
+        return self.call("close", source=source, landed=commit)
+
+    def test_happy_path_records_landed_commit(self) -> None:
+        import doctor
+        import task_list
+
+        self.escalate()
+        self.assertIsNone(self.prompt(self.landed[:12]))
+        event = self.close(self.landed[:12])
+        self.assertEqual(
+            event["landed"],
+            {"schema": "landed/1", "commit": self.landed, "into": "main"},
+        )
+        self.assertEqual(event["authorization"]["channel"], "user-prompt")
+        self.assertEqual(event["after"], {"phase": "done", "round": 1})
+        text, fields = gate.status(self.task)
+        self.assertEqual((fields["phase"], fields["round"]), ("done", 1))
+        self.assertIn(
+            f"landed outside task-flow — {self.landed[:12]} on main; closed by user",
+            text,
+        )
+        self.assertIn("fixture text that must survive", text)
+        self.assertEqual(gate.log_entries(self.task)[-1]["landed"], event["landed"])
+        shown = task_list.load_task(self.task / "status.md", {})
+        self.assertEqual(shown["shown"], "done (landed by hand)")
+        row = doctor.check_tasks(self.project)
+        self.assertEqual(row.result, "PASS")
+        self.assertIn("1 landed by hand: t1", row.detail)
+        # The evidence is single use, and a done task cannot be closed again.
+        with self.assertRaises(gate.Refusal):
+            self.close(self.landed)
+
+    def test_close_from_blocked_round_zero(self) -> None:
+        self.approve()
+        self.set_state("blocked", 0)
+        self.assertIsNone(self.prompt(self.landed))
+        self.close(self.landed)
+        fields = gate.status(self.task)[1]
+        self.assertEqual((fields["phase"], fields["round"]), ("done", 0))
+
+    def test_refused_without_user_evidence(self) -> None:
+        self.escalate()
+        before = (self.task / "status.md").read_bytes()
+        with self.assertRaisesRegex(gate.Refusal, "authorization"):
+            self.close(self.landed)
+        self.assertFalse(gate.log_entries(self.task)[-1]["allowed"])
+        self.assertIsNone(self.prompt(self.landed))
+        for source in ("policy", "--auto"):
+            with self.assertRaisesRegex(gate.Refusal, "user's prompt evidence"):
+                self.close(self.landed, source=source)
+        with patch("sys.stdout"), patch("sys.stderr"):
+            self.assertEqual(
+                gate.main(["close", "--task-dir", str(self.task), "--source", "user"]),
+                2,
+            )
+        self.assertEqual((self.task / "status.md").read_bytes(), before)
+        # A prompt from a subagent never issues evidence.
+        witness.location(self.task, "close").unlink()
+        self.assertIsNotNone(
+            self.prompt(self.landed, agent_type="task-flow:implementer")
+        )
+        self.assertFalse(witness.location(self.task, "close").exists())
+
+    def test_refused_with_commit_not_on_base(self) -> None:
+        self.escalate()
+        before = (self.task / "status.md").read_bytes()
+        for commit in (self.side, "deadbeef"):
+            self.assertIsNotNone(self.prompt(commit))
+            self.assertFalse(witness.location(self.task, "close").exists())
+        # A ref name is not the command: an ordinary prompt, and no evidence.
+        self.assertIsNone(self.prompt("main"))
+        self.assertFalse(witness.location(self.task, "close").exists())
+        with self.assertRaisesRegex(gate.Refusal, "not on the recorded base"):
+            self.close(self.side)
+        # Evidence for one commit does not close the task with another.
+        self.assertIsNone(self.prompt(self.landed))
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(self.project),
+                "update-ref",
+                "refs/heads/main",
+                self.side,
+            ],
+            check=True,
+        )
+        with self.assertRaisesRegex(gate.Refusal, "commit"):
+            self.close(self.side)
+        self.assertEqual((self.task / "status.md").read_bytes(), before)
+
+    def test_refused_from_other_phases(self) -> None:
+        for phase, number in (
+            ("planned", 0),
+            ("approved", 0),
+            ("implementing", 1),
+            ("reviewing", 1),
+            ("review-approved", 1),
+            ("done", 1),
+            ("frozen", 0),
+        ):
+            with self.subTest(phase=phase):
+                self.set_state(phase, number, logged=False)
+                (self.task / "gates.jsonl").unlink(missing_ok=True)
+                self.assertIsNotNone(self.prompt(self.landed))
+                with self.assertRaisesRegex(gate.Refusal, "escalated or blocked"):
+                    self.close(self.landed)
+                self.assertEqual(gate.status(self.task)[1]["phase"], phase)
+
+    def test_close_resolves_open_inbox_items(self) -> None:
+        import inbox
+
+        self.escalate()
+        work = self.project / ".work"
+        for kind in ("blocked", "grant", "merge", "question"):
+            inbox.add(work, "t1", kind, "why", "command", [])
+        self.assertIsNone(self.prompt(self.landed))
+        self.close(self.landed)
+        remaining = {i["kind"] for i in inbox.open_items(work) if i["task"] == "t1"}
+        self.assertEqual(remaining, {"question"})
+        self.assertEqual(len(list((work / "_inbox" / "resolved").glob("t1-*"))), 3)
+
+    def test_forged_landed_evidence_refuses(self) -> None:
+        self.escalate()
+        self.assertIsNone(self.prompt(self.landed))
+        self.close(self.landed)
+        path = self.task / "gates.jsonl"
+        lines = path.read_text(encoding="utf-8").splitlines()
+        forged = json.loads(lines[-1])
+        forged["landed"]["schema"] = "landed/2"
+        path.write_text(
+            "\n".join([*lines[:-1], json.dumps(forged)]) + "\n", encoding="utf-8"
+        )
+        with self.assertRaisesRegex(gate.Refusal, "landed evidence"):
+            gate.log_entries(self.task)
+
+
 if __name__ == "__main__":
     unittest.main()
