@@ -347,6 +347,50 @@ class RepositoryTest(DoctorTest):
         self.assertEqual(code, 0)
         self.assertIn("PASS", self.row(out, "working tree"))
 
+    def in_place(self, name, phase, worktree="none"):
+        self.write(
+            f".work/{name}/status.md",
+            f"# Status: {name}\n- phase: {phase}\n- round: 1\n- base: main\n"
+            f"- branch: task/{name}\n- worktree: {worktree}\n"
+            "- plan-approved: yes (user, x)\n- last-verdict: none\n"
+            "## History\n## Log\n",
+        )
+
+    def test_in_place_task_branch_missing_or_not_checked_out_warns(self):
+        self.init_repo()
+        self.git("checkout", "-q", "-b", "main")
+        self.commit()
+        _, out, _ = self.run_doctor(["--project", str(self.repo)])
+        self.assertIn("PASS", self.row(out, "in-place tasks"))
+        # Rounds that ran on main: the branch was never created.
+        self.in_place("lost", "implementing")
+        self.in_place("parked", "escalated")
+        self.in_place("isolated", "implementing", ".work/isolated/worktree")
+        self.in_place("finished", "done")
+        code, out, _ = self.run_doctor(["--project", str(self.repo)])
+        self.assertEqual(code, 0)
+        row = self.row(out, "in-place tasks")
+        self.assertIn("WARN", row)
+        self.assertIn("lost (implementing): branch task/lost is missing", row)
+        self.assertIn("parked (escalated): branch task/parked is missing", row)
+        self.assertNotIn("isolated", row)
+        self.assertNotIn("finished", row)
+        number = self.row_number(out, "in-place tasks")
+        self.assertIn(f"{number}. in-place tasks: fix: lost: create task/lost", out)
+        # Existing but not checked out warns while in flight, not while parked.
+        for name in ("lost", "parked"):
+            self.git("branch", f"task/{name}")
+        row = self.row(
+            self.run_doctor(["--project", str(self.repo)])[1], "in-place tasks"
+        )
+        self.assertIn("lost (implementing): task/lost is not checked out", row)
+        self.assertNotIn("parked", row)
+        self.git("checkout", "-q", "task/lost")
+        row = self.row(
+            self.run_doctor(["--project", str(self.repo)])[1], "in-place tasks"
+        )
+        self.assertIn("PASS", row)
+
 
 # --- AC6: plugin source ----------------------------------------------------------------------------
 

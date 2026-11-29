@@ -440,20 +440,27 @@ stay human-only: no key permits them.
 For configured-policy tasks with a worktree, run `phase_gate.py create-worktree
 --task-dir <absolute-task-dir>` after resolving any stacked base. That command
 holds the operation lock while authorizing baseline and creating or verifying
-the registered task worktree. Continue at step 3 with that worktree. Keep the
-in-place and legacy paths below for repositories that use them.
+the registered task worktree. Continue at step 3 with that worktree. For in-place
+tasks (`worktree: no`, or a worktree that failed), run `phase_gate.py create-branch
+--task-dir <absolute-task-dir>` instead: under the same lock it refuses a root with
+uncommitted changes outside `.work/`, creates `task/<id>` from the recorded base (or
+switches to it when it already exists and descends from the base), and records the
+baseline transition with `worktree: none`. Continue at step 3's checks. Configured
+policy refuses the baseline, implementing, check and finish gates of an in-place task
+unless `task/<id>` is checked out in the repository root.
 
 1. Refuse unless `plan-approved` is yes. For a newly dispatched stacked task under
    configured policy, compute and validate its base with the controlled `rebase`
    action above before creating isolation. On re-entry, keep the existing base.
 2. Isolation — **skip this step only when the worktree path `.work/<id>/worktree`
-   exists, or when `status.md` says `worktree: none` and branch `task/<id>` already exists
-   (`git rev-parse --verify task/<id>`)**; reuse it and never re-create it. Otherwise,
-   unless `.claude/task-flow.md` says `worktree: no`:
+   exists**; reuse it and never re-create it. When `status.md` says `worktree: none`
+   and branch `task/<id>` already exists, run `create-branch` below: it checks that
+   branch out and never re-creates it. Otherwise, unless `.claude/task-flow.md` says
+   `worktree: no`:
    `git worktree add -b task/<id> .work/<id>/worktree <base>`. If worktrees are disabled or
-   fail, `git switch -c task/<id>` in the repository root and record `worktree: none`.
-   If the root has uncommitted changes and there is no worktree, stop and ask (a
-   precondition, not a stop).
+   fail, run `uv run --script "${CLAUDE_PLUGIN_ROOT}/scripts/phase_gate.py" create-branch --task-dir <absolute-task-dir>`
+   from the repository root; never switch or create the branch by hand. Exit 2 when
+   the root has uncommitted changes: stop and ask (a precondition, not a stop).
 3. Set round 0, phase `baseline` (configured policy: `transition --to baseline` with
    `--worktree .work/<id>/worktree` or `--worktree none`), then run baseline checks.
    When the `checker` entry of `models.py roles` (as in
@@ -1044,7 +1051,8 @@ All `epics.py` calls run from the repository root:
    risk, why and attention list from the validated review, before the goal or changes.
    Without a review report unavailable. Do not reassess risk or add an approval gate.
    This step proposes text; publication still requires the existing separate question.
-5. Commit on the task branch (in the worktree) — allowed without asking unless the
+5. Commit on the task branch (in the worktree, or `task/<id>` checked out in the root
+   for an in-place task) — allowed without asking unless the
    config says otherwise — including the staged `docs/tasks/<id>.md` from step 3.
    For configured policy and a task worktree, use `phase_gate.py finish-commit
    --task-dir <absolute-task-dir> --message-file <message-file>` after staging the

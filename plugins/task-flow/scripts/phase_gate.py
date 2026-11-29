@@ -1190,6 +1190,128 @@ def create_worktree(task: Path) -> Path:
     return worktree
 
 
+def checked_out_branch(project: Path) -> str | None:
+    """The full ref HEAD names in the root checkout, or None when HEAD is detached."""
+    result = subprocess.run(
+        ["git", "-C", str(project), "symbolic-ref", "--quiet", "HEAD"],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=45,
+    )
+    if result.returncode == 1:
+        return None
+    if result.returncode:
+        raise Refusal("cannot read the checked-out branch")
+    return result.stdout.strip()
+
+
+def require_in_place_branch(task: Path, branch: str) -> None:
+    """An in-place task works only on its own branch, checked out in the root."""
+    if not local_branch(task, branch):
+        raise Refusal(
+            f"in-place task branch {branch} does not exist; run create-branch"
+        )
+    if checked_out_branch(task.parent.parent) != "refs/heads/" + branch:
+        raise Refusal(
+            f"in-place task requires {branch} checked out in the repository root; "
+            "run create-branch"
+        )
+
+
+def uncommitted_outside_work(project: Path) -> list[str]:
+    """Paths with uncommitted changes, ignoring the task-flow `.work/` folder."""
+    # Not git_output: stripping would eat the leading status column of the first entry.
+    result = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(project),
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+        ],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=45,
+    )
+    if result.returncode:
+        raise Refusal(result.stderr.strip() or "cannot read the working tree status")
+    paths, fields = [], result.stdout.split("\0")
+    index = 0
+    while index < len(fields):
+        entry = fields[index]
+        index += 1
+        if len(entry) < 4:
+            continue
+        if entry[0] in "RC":
+            index += 1  # the rename or copy source follows as its own field
+        path = entry[3:]
+        if not (path == ".work" or path.startswith(".work/")):
+            paths.append(path)
+    return paths
+
+
+@workflow_lock.task_locked(Refusal)
+def create_branch(task: Path) -> str:
+    """Create or reuse `task/<id>` in the root checkout for an in-place task."""
+    task = task.resolve()
+    project = task.parent.parent
+    _, state = status(task)
+    if state["phase"] not in ("approved", "baseline") or state["round"] != 0:
+        raise Refusal("task branch creation requires approved or baseline round 0")
+    if not state["plan-approved"].startswith("yes ("):
+        raise Refusal("status does not carry current plan approval")
+    branch, base = state["branch"], state["base"]
+    if branch != f"task/{task.name}" or not local_branch(task, base):
+        raise Refusal("invalid recorded task branch or base")
+    worktree = task / "worktree"
+    if state["worktree"] != "none" or worktree.exists() or worktree.is_symlink():
+        raise Refusal("task has a worktree; in-place branch creation does not apply")
+    dirty = uncommitted_outside_work(project)
+    if dirty:
+        raise Refusal(
+            "repository root has uncommitted changes outside .work/: "
+            + ", ".join(dirty[:5])
+            + (" …" if len(dirty) > 5 else "")
+        )
+    if local_branch(task, branch):
+        result = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(project),
+                "merge-base",
+                "--is-ancestor",
+                "refs/heads/" + base,
+                "refs/heads/" + branch,
+            ],
+            capture_output=True,
+            check=False,
+            timeout=45,
+        )
+        if result.returncode:
+            raise Refusal(f"existing {branch} does not descend from {base}")
+        if checked_out_branch(project) != "refs/heads/" + branch:
+            git_output(project, "switch", "--no-guess", branch)
+    else:
+        git_output(
+            project,
+            "switch",
+            "--no-guess",
+            "--no-track",
+            "-c",
+            branch,
+            "refs/heads/" + base,
+        )
+    decide(task, "transition", target="baseline", worktree="none")
+    return branch
+
+
 @workflow_lock.task_locked(Refusal)
 def finish_commit(task: Path, message: Path) -> str:
     task = task.resolve()
@@ -1563,6 +1685,8 @@ def decide(
                             reason = stopped(task, new_round - 1, plan, commands, limit)
                             if reason:
                                 raise Refusal(reason)
+                        if state["worktree"] == "none":
+                            require_in_place_branch(task, state["branch"])
                         event["run"] = run_context(task, entries)
                     elif target in (
                         "baseline",
@@ -1607,6 +1731,8 @@ def decide(
 
                             publish_task.seal_review(task, home=home or Path.home())
                         if target == "baseline":
+                            if (worktree or state["worktree"]) == "none":
+                                require_in_place_branch(task, state["branch"])
                             event["run"] = run_context(task, entries)
                     elif target == "escalated":
                         if new_round != state["round"] or not stopped(
@@ -1775,6 +1901,11 @@ def decide(
                             and review(task, requested, plan, commands)[0] != "APPROVED"
                         ):
                             raise Refusal("finish requires APPROVED review")
+                    if (
+                        action in ("baseline", "implement", "check", "finish")
+                        and state["worktree"] == "none"
+                    ):
+                        require_in_place_branch(task, state["branch"])
                     event["run"] = (
                         run_context(task, entries)
                         if action not in ("finish", "prune")
@@ -2096,6 +2227,7 @@ def main(argv: list[str] | None = None) -> int:
             "initialize",
             "approval-request",
             "create-worktree",
+            "create-branch",
             "finish-commit",
             "rebase",
             "transition",
@@ -2163,6 +2295,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.action == "create-worktree":
             print(create_worktree(args.task_dir))
+            return 0
+        if args.action == "create-branch":
+            print(create_branch(args.task_dir))
             return 0
         if args.action == "finish-commit":
             if args.message_file is None:

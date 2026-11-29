@@ -82,6 +82,8 @@ UNRELATED_SCRIPT_COMMANDS = (
 
 
 class GateFixture(unittest.TestCase):
+    real_branch_check = False
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -99,6 +101,11 @@ class GateFixture(unittest.TestCase):
         )
         environment.start()
         self.addCleanup(environment.stop)
+        if not self.real_branch_check:
+            # Most fixtures are not Git repositories; InPlaceBranchTest covers the check.
+            branch = patch.object(gate, "require_in_place_branch")
+            branch.start()
+            self.addCleanup(branch.stop)
         self.task = self.project / ".work" / "t1"
         self.task.mkdir(parents=True)
         self.config = self.project / ".claude" / "task-flow.policy.toml"
@@ -2511,6 +2518,126 @@ class PublicationSnapshotTest(GateFixture):
         with patch("publish_task.capture_review") as capture:
             self.call("transition", target="reviewing")
             capture.assert_called_once()
+
+
+@unittest.skipIf(shutil.which("git") is None, "git is not installed")
+class InPlaceBranchTest(GateFixture):
+    """`worktree: none` tasks run only on task/<id>, checked out in the root."""
+
+    real_branch_check = True
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.git("init", "-q", "-b", "main")
+        for key, value in (
+            ("user.name", "t"),
+            ("user.email", "t@example.com"),
+            ("commit.gpgsign", "false"),
+            ("core.autocrlf", "false"),
+        ):
+            self.git("config", key, value)
+        (self.project / ".git" / "info" / "exclude").write_text(
+            ".work/\n", encoding="utf-8"
+        )
+        (self.project / "a.txt").write_text("base\n", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+        self.approve()
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(self.project), *args],
+            capture_output=True,
+            encoding="utf-8",
+            check=True,
+        ).stdout.strip()
+
+    def head(self) -> str:
+        return self.git("symbolic-ref", "--short", "HEAD")
+
+    def phase(self) -> str:
+        return gate.status(self.task)[1]["phase"]
+
+    def test_create_branch_records_baseline_and_is_reusable(self) -> None:
+        self.assertEqual(gate.main(["create-branch", "--task-dir", str(self.task)]), 0)
+        self.assertEqual(self.head(), "task/t1")
+        self.assertEqual(
+            self.git("rev-parse", "task/t1"), self.git("rev-parse", "main")
+        )
+        self.assertEqual(self.phase(), "baseline")
+        last = gate.log_entries(self.task)[-1]
+        self.assertEqual((last["action"], last["allowed"]), ("transition", True))
+        self.assertEqual(last["after"], {"phase": "baseline", "round": 0})
+        # Re-entry at baseline switches back to the existing branch, never re-creates it.
+        (self.project / "a.txt").write_text("task\n", encoding="utf-8")
+        self.git("commit", "-q", "-am", "task work")
+        tip = self.git("rev-parse", "task/t1")
+        self.git("switch", "-q", "main")
+        self.assertEqual(gate.create_branch(self.task), "task/t1")
+        self.assertEqual(
+            (self.head(), self.git("rev-parse", "task/t1")), ("task/t1", tip)
+        )
+        self.evidence(0)
+        self.call("transition", target="implementing", number=1)
+        self.call("implement", number=1)
+        self.assertEqual(self.phase(), "implementing")
+
+    def test_missing_branch_refused(self) -> None:
+        with self.assertRaisesRegex(gate.Refusal, "task/t1 does not exist"):
+            self.call("transition", target="baseline")
+        self.assertEqual(self.phase(), "approved")
+        self.assertFalse(gate.log_entries(self.task)[-1]["allowed"])
+        # The gate refuses later phases too when the branch disappears mid-task.
+        gate.create_branch(self.task)
+        self.evidence(0)
+        self.git("switch", "-q", "main")
+        self.git("branch", "-D", "task/t1")
+        with self.assertRaisesRegex(gate.Refusal, "task/t1 does not exist"):
+            self.call("transition", target="implementing", number=1)
+        self.assertEqual(self.phase(), "baseline")
+
+    def test_wrong_branch_checked_out_refused(self) -> None:
+        gate.create_branch(self.task)
+        self.evidence(0)
+        self.git("switch", "-q", "main")
+        with self.assertRaisesRegex(gate.Refusal, "checked out"):
+            self.call("transition", target="implementing", number=1)
+        self.git("switch", "-q", "--detach", "task/t1")
+        with self.assertRaisesRegex(gate.Refusal, "checked out"):
+            self.call("baseline", number=0)
+        self.git("switch", "-q", "task/t1")
+        self.call("transition", target="implementing", number=1)
+        self.git("switch", "-q", "main")
+        with self.assertRaisesRegex(gate.Refusal, "checked out"):
+            self.call("implement", number=1)
+        self.git("switch", "-q", "task/t1")
+        self.call("transition", target="checking")
+        self.git("switch", "-q", "main")
+        with self.assertRaisesRegex(gate.Refusal, "checked out"):
+            self.call("check", number=1)
+
+    def test_dirty_root_refused(self) -> None:
+        (self.project / "a.txt").write_text("uncommitted\n", encoding="utf-8")
+        with self.assertRaisesRegex(gate.Refusal, "uncommitted changes .*a.txt"):
+            gate.create_branch(self.task)
+        (self.project / "a.txt").write_text("base\n", encoding="utf-8")
+        (self.project / "new.txt").write_text("untracked\n", encoding="utf-8")
+        self.assertEqual(gate.main(["create-branch", "--task-dir", str(self.task)]), 2)
+        self.assertEqual(self.head(), "main")
+        self.assertFalse(gate.local_branch(self.task, "task/t1"))
+        self.assertEqual(self.phase(), "approved")
+
+    def test_existing_branch_off_the_base_refused(self) -> None:
+        self.git("branch", "task/t1")
+        (self.project / "a.txt").write_text("main moved\n", encoding="utf-8")
+        self.git("commit", "-q", "-am", "main moved")
+        self.git("switch", "-q", "task/t1")
+        (self.project / "a.txt").write_text("elsewhere\n", encoding="utf-8")
+        self.git("commit", "-q", "-am", "diverged")
+        self.git("switch", "-q", "main")
+        with self.assertRaisesRegex(gate.Refusal, "does not descend from main"):
+            gate.create_branch(self.task)
+        self.assertEqual(self.head(), "main")
 
 
 if __name__ == "__main__":
