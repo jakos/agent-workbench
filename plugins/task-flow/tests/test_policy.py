@@ -159,6 +159,7 @@ auto_replan = 1
 auto_extra_rounds = 2
 auto_epic_retry = 0
 auto_torn_tombstone = 1
+fix_attempts = 3
 [autopilot]
 mode = "full"
 """)
@@ -183,6 +184,7 @@ mode = "full"
                 "auto_extra_rounds": 2,
                 "auto_epic_retry": 0,
                 "auto_torn_tombstone": 1,
+                "fix_attempts": 3,
                 "autopilot.mode": "full",
             },
         )
@@ -210,6 +212,33 @@ mode = "full"
         self.write("auto_replan = 1\n", user=True)
         with self.assertRaisesRegex(policy.ConfigError, "auto_replan: project-only"):
             self.load()
+
+    def test_fix_attempts_default_presets_bounds_and_scope(self) -> None:
+        loaded = self.load()
+        self.assertEqual(loaded["values"]["fix_attempts"], 1)
+        self.assertEqual(loaded["sources"]["fix_attempts"], "default")
+        for preset, expected in (("supervised", 1), ("gated", 1), ("autonomous", 2)):
+            with self.subTest(preset=preset):
+                self.write(f'preset = "{preset}"\n')
+                values = self.load()["values"]
+                self.assertEqual(values["fix_attempts"], expected)
+        for bad in ("-1", "4", "true", '"1"', "1.0"):
+            with self.subTest(value=bad):
+                self.write(f"fix_attempts = {bad}\n")
+                with self.assertRaisesRegex(policy.ConfigError, "fix_attempts"):
+                    self.load()
+        for good in (0, 3):
+            self.write(f"fix_attempts = {good}\n")
+            self.assertEqual(self.load()["values"]["fix_attempts"], good)
+            self.assertEqual(self.load()["sources"]["fix_attempts"], "project")
+        # Not project-only: the user file may set it, and the project file wins.
+        self.write("fix_attempts = 2\n", user=True)
+        self.write("")
+        self.assertEqual(self.load()["values"]["fix_attempts"], 2)
+        self.assertEqual(self.load()["sources"]["fix_attempts"], "user")
+        self.write("fix_attempts = 0\n")
+        self.assertEqual(self.load()["values"]["fix_attempts"], 0)
+        self.assertIn("fix_attempts = 0 [project]", policy.table(self.load()))
 
     def test_merge_and_sources(self) -> None:
         self.write(

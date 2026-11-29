@@ -878,7 +878,7 @@ class RetryTest(Fixture):
         out = self.out("retry", ".", "demo", "a", "--authorized")
         self.assertIn("unchanged: attempt 1", out)
         attempts = self.root / ".work" / "_epics" / "demo" / "attempts" / "a"
-        self.assertEqual([p.name for p in attempts.iterdir()], ["attempt-1"])
+        self.assertEqual(sorted(p.name for p in attempts.iterdir()), ["attempt-1"])
         # the idempotent re-run does not reset the task a second time
         self.assertEqual(self.status_bytes(), status_after_first)
 
@@ -894,7 +894,7 @@ class RetryTest(Fixture):
         self.assertIn("archived: attempt 2 of a", out)
         attempts = self.root / ".work" / "_epics" / "demo" / "attempts" / "a"
         self.assertEqual(
-            [p.name for p in attempts.iterdir()], ["attempt-1", "attempt-2"]
+            sorted(p.name for p in attempts.iterdir()), ["attempt-1", "attempt-2"]
         )
         parsed = epics.load_epic(self.root, "demo")
         retries = [line for line in parsed.history if " retry a " in line]

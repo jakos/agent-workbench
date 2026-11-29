@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.23.0 - 2026-11-29
+
+### Features
+
+- feat(task-flow): in-round fix loop: after a check with introduced failures, `phase_gate.py fix` sends the implementer back within the same round, before the review; the try's checks move to `checks-<n>-try<k>.md` and it counts neither as a round nor as a no-progress point
+- feat(task-flow): policy key `fix_attempts` (0 to 3, default 1, autonomous preset 2; 0 turns the loop off)
+- feat(task-flow): `implement.py --fix-try <k>` gives the external implementer the try's introduced failures instead of the review Fix list and writes `impl-<n>-fix<k>.json`; the Claude implementer gets the same rules in its launch prompt
+- feat(task-flow): task-list and doctor show `round <n>, fix <k>` while a fix try runs; the reviewer gets the try files as history only
+
+### Other
+
+- docs: describe task-flow 0.23.0 in `docs/task-flow-0.23.0.md`
+
 ## 0.22.0 - 2026-11-29
 
 ### Features

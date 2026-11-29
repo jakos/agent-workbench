@@ -14,6 +14,7 @@
 # budget_tokens = 100000 # positive integer; absent means no policy limit
 # budget_usd = 10.0 # positive number; absent means no policy limit
 # risk_paths = [] # additive repository-relative globs; no absolute or parent paths
+# fix_attempts = 1 # 0..3 in-round fix tries per round after introduced check failures; 0 is off; autonomous 2
 # Bounded automatic recovery: project file only, never a preset, integers 0..2, default 0.
 # None of them approves a plan, releases, recovers a parsable gate-log line or
 # overrides a no-progress stop.

@@ -73,7 +73,8 @@ Local checks, in fixed order (each is a plain function; every input is an argume
                           fix; none or all valid -> PASS. Never FAIL.
                           Then one `tasks` row, always PASS: the tasks under .work/
                           counted per phase; done tasks closed with `phase_gate.py
-                          close --landed` are named as landed by hand.
+                          close --landed` are named as landed by hand, and a task
+                          on an in-round fix try as `<id> round <n>, fix <k>`.
   9. settings files        each existing .claude/settings.json,
                           .claude/settings.local.json and ~/.claude/settings.json must
                           parse as JSON -> PASS; one that does not -> FAIL (Claude Code
@@ -877,7 +878,7 @@ def check_epics(project_root: Path) -> Check:
 
 
 def check_tasks(project_root: Path) -> Check:
-    """Count tasks per phase; name the done tasks that landed by hand. Never WARN or FAIL."""
+    """Count tasks per phase; name landed tasks and fix tries. Never WARN or FAIL."""
     import task_list
 
     work = project_root / ".work"
@@ -894,6 +895,13 @@ def check_tasks(project_root: Path) -> Check:
         part = f"{counts[phase]} {phase}"
         if phase == "done" and landed:
             part += f" ({len(landed)} landed by hand: {', '.join(landed)})"
+        fixing = [
+            f"{t['id']} round {t['shown_round']}"
+            for t in loaded
+            if t["phase"] == phase and t["fix"]
+        ]
+        if fixing:
+            part += f" ({', '.join(fixing)})"
         parts.append(part)
     return Check("tasks", "PASS", f"{len(loaded)}: " + ", ".join(parts))
 

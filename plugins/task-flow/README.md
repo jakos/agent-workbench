@@ -29,6 +29,16 @@ grants extra rounds or bypasses stop rules.
 See the [authorization procedure](skills/workflow/orchestration.md#enforced-transitions-when-policy-is-configured)
 for full commands and recovery. Bare consumer calls never issue authorization.
 
+## In-round fix loop
+
+When a round's checks find failures the round introduced, the implementer gets them at
+once and fixes them in the same round, before the review. `fix_attempts` in the policy
+file sets how many tries a round gets: 0 to 3, default 1, 2 in the autonomous preset,
+and 0 turns the loop off. A fix try is not a round: it does not count toward the round
+cap and never feeds the no-progress rule. Each try keeps its checks as
+`checks-<n>-try<k>.md` and its implementer records as `impl-<n>-fix<k>.json`.
+Repositories without a policy file have no fix loop.
+
 ## Claude subagent effort
 
 `[roles.effort]` in models.toml sets the reasoning effort of each Claude subagent role

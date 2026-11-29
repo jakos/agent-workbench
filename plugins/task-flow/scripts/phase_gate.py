@@ -72,6 +72,9 @@ SCHEMA = "phase-gate/1"
 # Phases a task closed by hand may leave: stopped tasks whose work landed elsewhere.
 CLOSABLE = ("escalated", "blocked")
 LANDED = "landed outside task-flow"
+# An in-round fix try: `fix` moves checking back to implementing at the same round.
+FIX_HISTORY = "implementing — round {round}, fix {attempt}; phase gate"
+FIX_MAX = 3
 
 
 class Refusal(ValueError):
@@ -365,6 +368,7 @@ def parse_log(raw: bytes, task_id: str) -> list[dict]:
                 required | {"authorization"},
                 required | {"authorization", "landed"},
                 required | {"merge"},
+                required | {"fix"},
             )
             or event["schema"] != SCHEMA
             or event["task"] != task_id
@@ -423,6 +427,25 @@ def parse_log(raw: bytes, task_id: str) -> list[dict]:
                 raise Refusal("invalid authorization reference")
         if event["action"] == "close" and event["allowed"] != ("landed" in event):
             raise Refusal("invalid landed evidence")
+        if (event["action"] == "fix" and event["allowed"]) != ("fix" in event):
+            raise Refusal("invalid fix evidence")
+        if "fix" in event:
+            fix = event["fix"]
+            before = event["before"]
+            if (
+                not isinstance(fix, dict)
+                or set(fix) != {"schema", "try", "checks"}
+                or fix["schema"] != "fix/1"
+                or type(fix["try"]) is not int
+                or not 1 <= fix["try"] <= FIX_MAX
+                or not isinstance(fix["checks"], str)
+                or not re.fullmatch(r"[a-f0-9]{64}", fix["checks"])
+                or before is None
+                or before["phase"] != "checking"
+                or before["round"] < 1
+                or event["after"] != {"phase": "implementing", "round": before["round"]}
+            ):
+                raise Refusal("invalid fix evidence")
         if "landed" in event:
             landed = event["landed"]
             if (
@@ -574,7 +597,7 @@ def recover(task: Path, *, human: bool) -> None:
 REPLAN_HISTORY = "replan — round reset; source policy"
 REPLAN_LOG = "replan {number} — earlier BLOCKED lines are answered"
 REPLAN_ARCHIVE = ("checks-*.md", "review-*.md", "summary.md", "impl-*.progress.jsonl")
-ROUND_METRICS = re.compile(r"impl-(\d+)\.json")
+ROUND_METRICS = re.compile(r"impl-(\d+(?:-fix\d+)?)\.json")
 TOMBSTONE_HISTORY = "recovered — torn final line; source policy"
 
 
@@ -609,7 +632,8 @@ def replan(
 
     The reason is appended to task.md as an audited revision, the previous rounds'
     evidence is moved under `replans/revision-<n>/`, the round metrics are renamed
-    `impl-r<n>-<round>.json` in place (they stay in spend accounting), and the task
+    `impl-r<n>-<round>.json` (fix tries `impl-r<n>-<round>-fix<k>.json`) in place
+    (they stay in spend accounting), and the task
     returns to phase `new`, round 0, unapproved. The new plan is approved as policy
     says, never here, and never the same plan again (see `decide` → approve). After
     implementation started, the tree must be clean: a new baseline taken on top of
@@ -866,6 +890,174 @@ def stopped(
     if number >= ceiling:
         return "round cap"
     return None
+
+
+def fix_events(entries: list[dict], attempt_hash: str, number: int) -> list[dict]:
+    """The allowed `fix` decisions of round `number` since that round started.
+
+    A round starts at the last allowed transition into implementing `number` from
+    the round before (baseline counts as round 0), so a re-plan, which restarts at
+    round 1, never inherits the fix tries of an earlier plan's round.
+    """
+    start = -1
+    for index, entry in enumerate(entries):
+        if (
+            entry["allowed"]
+            and entry["attempt"] == attempt_hash
+            and entry["action"] == "transition"
+            and entry["after"] == {"phase": "implementing", "round": number}
+            and entry["before"] is not None
+            and entry["before"]["round"] == number - 1
+        ):
+            start = index
+    return [
+        entry
+        for entry in entries[start + 1 :]
+        if entry["allowed"]
+        and entry["attempt"] == attempt_hash
+        and entry["action"] == "fix"
+        and entry["before"]["round"] == number
+    ]
+
+
+def fix_try(task: Path) -> int:
+    """The fix try the current round is on: 0 for the round's own implementation.
+
+    Read-only, for implement.py, task_list.py and the doctor. Phases other than
+    implementing and checking, an unreadable status and legacy repositories give 0.
+    """
+    try:
+        text, state = status(task)
+        if state["phase"] not in ("implementing", "checking"):
+            return 0
+        entries = log_entries(task)
+        attempt_hash = resolved_attempt(text, state, task, entries)
+    except (Refusal, OSError):
+        return 0
+    tries = fix_events(entries, attempt_hash, state["round"])
+    return tries[-1]["fix"]["try"] if tries else 0
+
+
+def fix_status(text: str, state: dict, number: int, attempt: int) -> str:
+    """checking -> implementing at the same round, with the fix try's History line."""
+    text = text.replace("- phase: checking\n", "- phase: implementing\n", 1)
+    return history_line(text, FIX_HISTORY.format(round=number, attempt=attempt))
+
+
+def move_fix_evidence(task: Path, number: int, attempt: int, recorded: str) -> None:
+    """Keep the try's checks as `checks-<n>-try<k>.md`; called under the task lock.
+
+    Runs after the `fix` decision is logged and before status.md is published, so a
+    repeated request after a crash completes it: an already moved file is left as it
+    is, and only the checks file the decision recorded is ever moved. With
+    publication enabled the try's source snapshot moves aside too, so the next check
+    of the round captures a fresh one.
+    """
+    source = task / f"checks-{number}.md"
+    target = task / f"checks-{number}-try{attempt}.md"
+    if not target.exists():
+        if not source.is_file() or digest(source.read_bytes()) != recorded:
+            raise Refusal(f"checks-{number}.md is not the checks the fix recorded")
+        os.replace(source, target)
+    snapshot = task / f"publication-check-{number}.md"
+    moved = task / f"publication-check-{number}-try{attempt}.md"
+    if snapshot.is_file():
+        # Always set the snapshot aside, replacing a copy a crashed try left: a
+        # snapshot left in place would bind the next check to the old source.
+        os.replace(snapshot, moved)
+
+
+def fix_checked(entries: list[dict], last: dict) -> bool:
+    """Whether the fix try `last` went back to checking after it was decided."""
+    number = last["before"]["round"]
+    index = max(i for i, entry in enumerate(entries) if entry is last)
+    return any(
+        entry["allowed"]
+        and entry["attempt"] == last["attempt"]
+        and entry["action"] == "transition"
+        and entry["before"] == {"phase": "implementing", "round": number}
+        and entry["after"] == {"phase": "checking", "round": number}
+        for entry in entries[index + 1 :]
+    )
+
+
+def fix_decision(
+    task: Path,
+    text: str,
+    state: dict,
+    entries: list[dict],
+    event: dict,
+    loaded: dict,
+    commands: list[str],
+    number: int | None,
+) -> str:
+    """Permit one in-round fix try after a check with introduced failures.
+
+    A try needs phase checking at round n >= 1, the round's `checks-<n>.md` with at
+    least one introduced failure (the same classification the no-progress rule
+    uses; pre-existing failures never start a try) and fewer than `fix_attempts`
+    tries in this round. It changes neither the round nor the round cap. A repeated
+    request after a crash between the logged decision and status.md completes the
+    same try instead of counting a new one.
+    """
+    current = state["round"]
+    if number is not None and number != current:
+        raise Refusal("a fix try stays in the current round")
+    tries = fix_events(entries, event["attempt"], current)
+    if tries and state["phase"] == "checking" and not fix_checked(entries, tries[-1]):
+        # The last try was logged but never went back to checking: its status.md
+        # was not published (a crash), so this request completes that same try,
+        # even when a check ran in between. It never counts a new try.
+        last = tries[-1]
+        tried = task / f"checks-{current}-try{last['fix']['try']}.md"
+        source = task / f"checks-{current}.md"
+        if not tried.exists() and (
+            not source.is_file() or digest(source.read_bytes()) != last["fix"]["checks"]
+        ):
+            raise Refusal(
+                f"fix try {last['fix']['try']} of round {current} was logged but "
+                f"checks-{current}.md changed before it was completed; review the round"
+            )
+        if state["worktree"] == "none":
+            require_in_place_branch(task, state["branch"])
+        event["run"] = run_context(task, entries)
+        event["fix"] = dict(last["fix"])
+        event["after"] = {"phase": "implementing", "round": current}
+        return fix_status(text, state, current, last["fix"]["try"])
+    if state["phase"] != "checking" or current < 1:
+        raise Refusal("fix requires phase checking in round 1 or later")
+    allowance = loaded["values"].get("fix_attempts", 0)
+    used = len({entry["fix"]["try"] for entry in tries})
+    if allowance <= 0:
+        raise Refusal("fix_attempts is 0: the in-round fix loop is off")
+    if used >= allowance:
+        raise Refusal(
+            f"fix_attempts allows no further fix try in round {current}; review it"
+        )
+    baseline = checks(task, 0, commands)
+    path = task / f"checks-{current}.md"
+    raw = path.read_bytes() if path.is_file() else b""
+    try:
+        # Parse the same bytes the decision records, never a second read.
+        evidence = role_contracts.parse_checks(
+            raw.decode("utf-8"), round_number=current, commands=commands
+        )
+    except UnicodeError as exc:
+        raise Refusal(f"cannot read checks-{current}.md") from exc
+    if not role_contracts.classify_checks(evidence, baseline)[1]:
+        raise Refusal(
+            f"fix requires an introduced failure in checks-{current}.md; "
+            "pre-existing failures never start a fix try"
+        )
+    attempt = used + 1
+    if (task / f"checks-{current}-try{attempt}.md").exists():
+        raise Refusal(f"checks-{current}-try{attempt}.md already exists")
+    if state["worktree"] == "none":
+        require_in_place_branch(task, state["branch"])
+    event["run"] = run_context(task, entries)
+    event["fix"] = {"schema": "fix/1", "try": attempt, "checks": digest(raw)}
+    event["after"] = {"phase": "implementing", "round": current}
+    return fix_status(text, state, current, attempt)
 
 
 def recorded_header(entries: list[dict], attempt_hash: str) -> dict:
@@ -1616,6 +1808,8 @@ def decide(
     if loaded["mode"] == "legacy":
         if signed_proof is not None:
             raise Refusal("signed approval requires configured policy")
+        if action == "fix":
+            raise Refusal("the in-round fix loop requires configured policy")
         return {"allowed": True, "reason": "legacy"}
     try:
         with locked(task):
@@ -1895,6 +2089,11 @@ def decide(
                             f"- worktree: {worktree}\n",
                             1,
                         )
+                elif action == "fix":
+                    authorize(entries, event, loaded, task)
+                    result_text = fix_decision(
+                        task, text, state, entries, event, loaded, commands, number
+                    )
                 elif action == "note":
                     authorize(entries, event, loaded, task)
                     if not message or "\n" in message or "\r" in message:
@@ -2030,6 +2229,7 @@ def decide(
                 event.pop("merge", None)
                 event.pop("landed", None)
                 event.pop("authorization", None)
+                event.pop("fix", None)
                 event["reason"] = str(exc)
                 event["after"] = event["before"]
                 policy_grant = None
@@ -2043,6 +2243,13 @@ def decide(
             append(task, event)
             if not event["allowed"]:
                 raise Refusal(event["reason"])
+            if action == "fix":
+                move_fix_evidence(
+                    task,
+                    event["after"]["round"],
+                    event["fix"]["try"],
+                    event["fix"]["checks"],
+                )
             if result_text is not None:
                 publish(task / "status.md", result_text)
             if action == "approve":
@@ -2375,6 +2582,7 @@ def main(argv: list[str] | None = None) -> int:
             "close",
             "recover",
             "note",
+            "fix",
             "replan",
             "implement",
             "prepare",

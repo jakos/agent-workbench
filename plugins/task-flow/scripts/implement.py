@@ -21,7 +21,7 @@ of scripts/cli_driver.py and templates/models.toml.
 Usage:
   uv run --script plugins/task-flow/scripts/implement.py \\
       --task-dir .work/<task-id> --worktree <path|none> --round <n> [--profile <name>]
-      [--heartbeat <seconds>] [--verbose]
+      [--fix-try <k>] [--heartbeat <seconds>] [--verbose]
 
   --task-dir   the task's .work/<task-id> folder; the repository root is the parent of
                the .work folder that contains it
@@ -29,6 +29,11 @@ Usage:
   --round      1 for the first round; n > 1 also needs review-<n-1>.md
   --profile    a [profiles.<name>] of models.toml (see scripts/models.py); without it
                [roles] implementer must name a profile
+  --fix-try    the in-round fix try k that `phase_gate.py fix` recorded for round n;
+               it must match the gate, and is required while the round is on a try.
+               The prompt carries checks-<n>-try<k>.md and its introduced failures
+               instead of review-<n-1>.md, and the records are impl-<n>-fix<k>.json
+               and impl-<n>-fix<k>.progress.jsonl
   --heartbeat  seconds between heartbeat lines on stderr while a request or a command
                is in flight (default 30; 0 disables, negative is refused)
   --verbose    also log the model's text content of each response
@@ -165,7 +170,8 @@ You run inside a script, not inside Claude Code. The script gives you these tool
 read_file, write_file, edit_file, list_files, grep, run_command and blocked.
 
 - The contents of the workflow contract, plan.md, status.md, checks-0.md and (for round
-  n > 1) review-<n-1>.md are included in the first user message. Your file tools cannot
+  n > 1) review-<n-1>.md, or in a fix try checks-<n>-try<k>.md instead of the review,
+  are included in the first user message. Your file tools cannot
   reach the .work folder and cannot write there, so never try to edit status.md.
 - To report that the plan is wrong or a step cannot be done, call the `blocked` tool with
   the reason. The script then writes the `BLOCKED:` line to status.md for you.
@@ -612,6 +618,19 @@ class Context:
         self.sandbox: sandbox.Policy = sandbox.DISABLED
         self.engine: sandbox.Engine | None = None
         self.progress_path: Path
+        # An in-round fix try (phase_gate.py fix): 0 for the round's own implementation.
+        self.fix_try: int = 0
+        self.introduced: list[str] = []
+
+    @property
+    def record(self) -> str:
+        """The stem of this invocation's records: `<n>`, or `<n>-fix<k>` for a try."""
+        return f"{self.round}-fix{self.fix_try}" if self.fix_try else str(self.round)
+
+    @property
+    def label(self) -> str:
+        """`round <n>`, or `round <n> fix <k>`, for Log lines and progress."""
+        return f"round {self.round}" + (f" fix {self.fix_try}" if self.fix_try else "")
 
 
 def parse_args(argv):
@@ -628,6 +647,13 @@ def parse_args(argv):
         help="preflight and pin before entering round 1; do not invoke a model",
     )
     parser.add_argument(
+        "--fix-try",
+        type=int,
+        default=0,
+        help="the in-round fix try the gate recorded (phase_gate.py fix); the prompt "
+        "carries the failures of checks-<n>-try<k>.md instead of the review Fix list",
+    )
+    parser.add_argument(
         "--heartbeat",
         type=float,
         default=30.0,
@@ -642,6 +668,10 @@ def parse_args(argv):
     args = parser.parse_args(argv)
     if args.heartbeat < 0:
         raise Refusal(f"--heartbeat must be 0 or more seconds, got {args.heartbeat:g}")
+    if args.fix_try < 0:
+        raise Refusal(f"--fix-try must be 1 or more, got {args.fix_try}")
+    if args.fix_try and args.prepare_routing:
+        raise Refusal("--fix-try and --prepare-routing exclude one another")
     return args
 
 
@@ -664,16 +694,23 @@ def prepare(args) -> Context:
     ctx.round = args.round
     if ctx.round < 1:
         raise Refusal("round must be 1 or higher")
+    ctx.fix_try = getattr(args, "fix_try", 0)
+    tried = f"checks-{ctx.round}-try{ctx.fix_try}.md"
 
     needed = ["plan.md", "status.md", "checks-0.md" if ctx.round == 1 else None]
-    if ctx.round > 1:
+    if ctx.fix_try:
+        needed = ["plan.md", "status.md", "checks-0.md", tried]
+    elif ctx.round > 1:
         needed.append(f"review-{ctx.round - 1}.md")
     for name in filter(None, needed):
         if not (ctx.task_dir / name).is_file():
             raise Refusal(f"{name} is missing in {ctx.task_dir}")
     ctx.files = {}
     names = ["plan.md", "status.md", "checks-0.md"]
-    if ctx.round > 1:
+    if ctx.fix_try:
+        # A fix try works from the try's failures, not from the last review.
+        names.append(tried)
+    elif ctx.round > 1:
         names.append(f"review-{ctx.round - 1}.md")
     for name in names:
         path = ctx.task_dir / name
@@ -695,6 +732,16 @@ def prepare(args) -> Context:
         )
     except (phase_gate.Refusal, phase_gate.policy.ConfigError) as exc:
         raise Refusal(str(exc)) from exc
+    if not args.prepare_routing:
+        recorded = phase_gate.fix_try(ctx.task_dir)
+        if recorded != ctx.fix_try:
+            raise Refusal(
+                f"round {ctx.round} is on fix try {recorded}; pass --fix-try {recorded}"
+                if recorded
+                else f"--fix-try {ctx.fix_try}: the gate recorded no such fix try"
+            )
+    if ctx.fix_try:
+        ctx.introduced = introduced_failures(ctx, tried)
 
     if args.worktree == "none":
         ctx.worktree = ctx.repo_root
@@ -762,8 +809,33 @@ def prepare(args) -> Context:
     ctx.extras = load_extras(ctx.repo_root, profile)
     ctx.heartbeat = args.heartbeat
     ctx.verbose = args.verbose
-    ctx.progress_path = ctx.task_dir / f"impl-{ctx.round}.progress.jsonl"
+    ctx.progress_path = ctx.task_dir / f"impl-{ctx.record}.progress.jsonl"
     return ctx
+
+
+def introduced_failures(ctx: Context, tried: str) -> list[str]:
+    """The commands of the try's checks that are introduced failures, in order.
+
+    The classification is the gate's (role_contracts.classify_checks against
+    checks-0.md), so the prompt names exactly what started the fix try.
+    """
+    import role_contracts
+
+    try:
+        plan = ctx.files[ctx.task_dir / "plan.md"]
+        commands = role_contracts.validate_plan(plan).commands
+        current = role_contracts.parse_checks(
+            ctx.files[ctx.task_dir / tried], round_number=ctx.round, commands=commands
+        )
+        baseline = role_contracts.parse_checks(
+            ctx.files[ctx.task_dir / "checks-0.md"], round_number=0, commands=commands
+        )
+        introduced = role_contracts.classify_checks(current, baseline)[1]
+    except (ValueError, KeyError) as exc:
+        raise Refusal(f"cannot read the fix try's checks: {exc}") from exc
+    if not introduced:
+        raise Refusal(f"{tried} has no introduced failure to fix")
+    return [" ".join(command) for command in sorted(introduced)]
 
 
 def load_extras(repo_root: Path, profile: dict) -> list:
@@ -862,8 +934,21 @@ def build_user(ctx: Context) -> str:
         f"Repository root: {ctx.repo_root}",
         f"Worktree: {ctx.worktree}",
         f"Round: {ctx.round}",
-        "The files below are included for you; your file tools only reach the worktree.",
     ]
+    if ctx.fix_try:
+        tried = ctx.task_dir / f"checks-{ctx.round}-try{ctx.fix_try}.md"
+        sections += [
+            f"Fix try: {ctx.fix_try}",
+            f"Fix try checks: {tried}",
+            "This is an in-round fix try, not a new round. Fix only these introduced "
+            "failures of the checks file below; run each failing command (or its "
+            "narrowest form) before you finish; do not widen scope or rework other "
+            "parts of the round:\n"
+            + "\n".join(f"- `{command}`" for command in ctx.introduced),
+        ]
+    sections.append(
+        "The files below are included for you; your file tools only reach the worktree."
+    )
     ordered = [(skill, skill.read_text(encoding="utf-8"))] + list(ctx.files.items())
     for path, text in ordered:
         sections.append(f'<file path="{path}">\n{text}\n</file>')
@@ -1991,13 +2076,15 @@ def write_metrics(
     }
     if ctx.routing is not None:
         data["routing"] = ctx.routing
+    if ctx.fix_try:
+        data["fix_try"] = ctx.fix_try
     if session.cli_used:
         data["cli"] = {
             "driver": "cli",
             "runs": session.cli_runs,
             "usage_available": any(run["usage_available"] for run in session.cli_runs),
         }
-    path = ctx.task_dir / f"impl-{ctx.round}.json"
+    path = ctx.task_dir / f"impl-{ctx.record}.json"
     with open(path, "w", encoding="utf-8", newline="") as handle:
         handle.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
@@ -2051,7 +2138,7 @@ def run(args: argparse.Namespace) -> int:
     except OSError as exc:
         log(f"warning: cannot create {ctx.progress_path.name}: {one_line(exc, 120)}")
     session = Session(ctx, started)
-    log(f"round {ctx.round}, profile {ctx.profile_name}, worktree {ctx.worktree}")
+    log(f"{ctx.label}, profile {ctx.profile_name}, worktree {ctx.worktree}")
     try:
         status, reason = session.run()
     except Exception as exc:  # noqa: BLE001 - report, do not lose the metrics
@@ -2075,11 +2162,9 @@ def run(args: argparse.Namespace) -> int:
             status, reason = "failed", f"could not stage the result: {exc}"
 
     if status == "ok":
-        lines = [
-            f"round {ctx.round} implementer: {f['path']} ({f['status']})" for f in files
-        ]
+        lines = [f"{ctx.label} implementer: {f['path']} ({f['status']})" for f in files]
         append_log(
-            ctx.task_dir, lines or [f"round {ctx.round} implementer: no files changed"]
+            ctx.task_dir, lines or [f"{ctx.label} implementer: no files changed"]
         )
     elif status == "blocked":
         append_log(ctx.task_dir, [f"BLOCKED: {one_line(reason, 2000)}"])

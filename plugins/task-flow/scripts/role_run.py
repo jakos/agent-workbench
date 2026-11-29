@@ -210,6 +210,16 @@ def read_required(path: Path) -> str:
     return text
 
 
+def fix_try_checks(task_dir: Path, number: int) -> list[Path]:
+    """The round's earlier in-round fix-try checks, `checks-<n>-try<k>.md`, by k."""
+    found = []
+    for path in task_dir.glob(f"checks-{number}-try*.md"):
+        match = re.fullmatch(rf"checks-{number}-try([1-9]\d*)\.md", path.name)
+        if match and path.is_file() and not path.is_symlink():
+            found.append((int(match[1]), path))
+    return [path for _, path in sorted(found)]
+
+
 def safe_destination(directory: Path, name: str) -> Path:
     path = directory / name
     if (
@@ -361,6 +371,17 @@ def prepare_read_role(args: argparse.Namespace) -> Context:
         ).split("\0")
         paths = sorted(set(filter(None, touched + untracked)))
         ctx.inputs = [("plan.md", ctx.plan), (f"checks-{args.round}.md", checks)]
+        # Earlier in-round fix tries of this round: history, not the evidence judged.
+        for path in fix_try_checks(ctx.task_dir, args.round):
+            ctx.inputs.append(
+                (
+                    (
+                        f"{path.name} (history only: an earlier in-round fix try; "
+                        f"judge against checks-{args.round}.md)"
+                    ),
+                    read_required(path),
+                )
+            )
         if ctx.risk_assessment["enabled"]:
             ctx.inputs.append(
                 (
@@ -738,7 +759,7 @@ def run_api(ctx: Context) -> role_runtime.SessionResult:
         tools.review_inputs = {
             (ctx.task_dir / name).resolve()
             for name in ("plan.md", "checks-0.md", f"checks-{ctx.round}.md")
-        }
+        } | {path.resolve() for path in fix_try_checks(ctx.task_dir, ctx.round)}
     session = role_runtime.RoleSession(
         ctx.profiles,
         ctx.profile_name,

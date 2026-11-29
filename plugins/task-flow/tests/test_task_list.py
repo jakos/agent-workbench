@@ -140,6 +140,23 @@ class TaskListTest(unittest.TestCase):
         self.add_epic("group", ["high", "low"])
         self.assertEqual(self.ids("--epic", "group"), ["high", "low"])
 
+    def test_round_shows_the_fix_try_while_it_runs(self):
+        fix = "- 2020-01-02T00:00:00Z implementing — round 2, fix 1; phase gate"
+        start = "- 2020-01-01T00:00:00Z implementing — round 2; phase gate"
+        check = "- 2020-01-03T00:00:00Z checking — round 2; phase gate"
+        self.add("a", status("implementing", "2", history=[start, fix]))
+        self.add("b", status("checking", "2", history=[start, fix, check]))
+        # A later round start, a different round or another phase shows no try.
+        later = "- 2020-01-04T00:00:00Z implementing — round 3; phase gate"
+        self.add("c", status("implementing", "3", history=[start, fix, later]))
+        self.add("d", status("reviewing", "2", history=[start, fix, check]))
+        rows = {
+            row.split("|")[1].strip(): row.split("|")[4].strip()
+            for row in self.out().splitlines()
+            if row.startswith("| ") and "---" not in row and not row.startswith("| id ")
+        }
+        self.assertEqual(rows, {"a": "2, fix 1", "b": "2, fix 1", "c": "3", "d": "2"})
+
     def test_hides_done_by_default(self):
         self.add("a", status("done"))
         self.add("b", status("new"))
