@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.21.0 - 2026-11-29
+
+### Features
+
+- feat(task-flow): fast-forward approved tasks into their base when policy allows (97ade95)
+
+- feat(task-flow): start the next stacked task from the updated base (aa37571)
+
+- feat(task-flow): doctor's policy.toml row says whether merge is active (9889f96)
+
+- feat(task-flow): leave a base that tracks a remote to a pull request; `merge_with_remote = true` in the project policy allows the local fast-forward (71521f0)
+
+### Other
+
+- docs(task-flow): run the merge step in finish, autopilot and epics (9fdbffd)
+
+- docs: describe task-flow 0.21.0 in `docs/task-flow-0.21.0.md`
+
 ## 0.20.1 - 2026-11-29
 
 ### Features
