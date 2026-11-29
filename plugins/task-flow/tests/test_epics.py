@@ -591,6 +591,29 @@ class LinkTest(Fixture):
         self.assertEqual(first, second)
         self.assertEqual(self.epic_bytes(), before)
 
+    def test_validate_reports_every_error_in_one_run(self):
+        self.task("c")
+        self.epic(
+            epic_text(
+                delivery="sometimes",
+                rows=(("1", "a", "-"), ("2", "b", "a, c"), ("3", "c", "ghost")),
+                history=(
+                    "- 2020-01-05T00:00:00Z created — fixture",
+                    "- 2020-01-06T00:00:00 edited — no zone",
+                ),
+            )
+        )
+        before = self.epic_bytes()
+        lines = self.refused("validate", ".", "demo").splitlines()
+        self.assertEqual(len(lines), 4, lines)
+        self.assertTrue(all(line.startswith("epics.py: ") for line in lines))
+        text = "\n".join(lines)
+        for needle in ("delivery must be", "at most one", "'ghost'", "needs a zone"):
+            self.assertIn(needle, text)
+        self.assertEqual(self.epic_bytes(), before)
+        # Other commands still stop at the first error.
+        self.assertEqual(len(self.refused("status", ".", "demo").splitlines()), 1)
+
     def test_validate_ok_and_stale_state(self):
         out = self.out("validate", ".", "demo")
         self.assertIn("ok: demo", out)
