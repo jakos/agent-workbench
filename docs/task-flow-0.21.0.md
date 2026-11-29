@@ -24,8 +24,8 @@ branch belongs to a shared repository, so the task should reach it through a pul
 request. A `merge` inbox item says so, and the run carries on. Set
 `merge_with_remote = true` in the project policy file to fast-forward such a branch
 locally anyway. task-flow still never pushes. The key is a boolean, `false` by
-default. No preset sets it, and a user-level policy file may not set it. Northwild's
-`main` has no upstream, so it merges.
+default. No preset sets it, and a user-level policy file may not set it. A repository
+with no remote merges as usual.
 
 The `autonomous` preset sets `merge = "auto-low-risk"`. Projects that use it now get
 automatic merges of low-risk tasks. Set `merge = "ask"` to keep merging by hand.
