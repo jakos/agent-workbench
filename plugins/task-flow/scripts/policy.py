@@ -35,6 +35,7 @@ DEFAULTS = {
     "auto_extra_rounds": 0,
     "auto_epic_retry": 0,
     "auto_torn_tombstone": 0,
+    "fix_attempts": 1,
     "autopilot.mode": "semi",
 }
 PRESETS = {
@@ -46,6 +47,7 @@ PRESETS = {
         "pr": "auto",
         "merge": "auto-low-risk",
         "isolation_required": True,
+        "fix_attempts": 2,
         "autopilot.mode": "full",
     },
 }
@@ -62,6 +64,9 @@ RECOVERY_KEYS = (
 RECOVERY_MAX = 2
 # Project-only booleans: no preset sets them and the user file refuses them.
 PROJECT_ONLY = (*RECOVERY_KEYS, "merge_with_remote")
+# In-round fix tries: after a check with introduced failures the implementer gets the
+# failures and retries inside the same round, at most this many times. 0 turns it off.
+FIX_ATTEMPTS_MAX = 3
 DOMAINS = {
     "plan_approval": ("ask", "auto-low-risk", "auto"),
     "push": ("ask", "auto"),
@@ -140,6 +145,8 @@ def parse(text: str) -> dict:
             valid = type(value) is bool
         elif key in RECOVERY_KEYS:
             valid = type(value) is int and 0 <= value <= RECOVERY_MAX
+        elif key == "fix_attempts":
+            valid = type(value) is int and 0 <= value <= FIX_ATTEMPTS_MAX
         elif key == "budget_tokens":
             valid = type(value) is int and value > 0
         elif key == "budget_usd":

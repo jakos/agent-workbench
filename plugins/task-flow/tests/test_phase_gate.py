@@ -1866,6 +1866,7 @@ class RecoveryPolicyTest(GateFixture):
         self.policy('preset = "gated"\nauto_replan = 1\n')
         self.blocked_implementer()
         self.write("impl-1.json", "{}")
+        self.write("impl-1-fix1.json", "{}")
         self.write("impl-1.progress.jsonl", "{}\n")
         inbox = self.project / ".work" / "_inbox"
         inbox.mkdir()
@@ -1894,6 +1895,8 @@ class RecoveryPolicyTest(GateFixture):
         # Old metrics stay in spend accounting under a name no new round reuses.
         self.assertFalse((self.task / "impl-1.json").exists())
         self.assertTrue((self.task / "impl-r1-1.json").is_file())
+        self.assertFalse((self.task / "impl-1-fix1.json").exists())
+        self.assertTrue((self.task / "impl-r1-1-fix1.json").is_file())
         # The blocked item stays open until the new plan is approved.
         self.assertIn(
             "Re-plan 1 by policy is pending",
@@ -2843,6 +2846,282 @@ class LandedCloseTest(GateFixture):
         )
         with self.assertRaisesRegex(gate.Refusal, "landed evidence"):
             gate.log_entries(self.task)
+
+
+class FixLoopTest(GateFixture):
+    """The in-round fix loop: `fix` moves checking back to implementing at one round."""
+
+    def policy(self, text: str) -> None:
+        self.config.write_text('preset = "supervised"\n' + text, encoding="utf-8")
+
+    def checked(self, number: int = 1, result: str = "FAIL") -> None:
+        """Implement and check round `number` (round 1 starts the task)."""
+        if number == 1:
+            self.start()
+        self.call("implement", number=number)
+        self.call("transition", target="checking")
+        self.evidence(number, result, "ERROR: test_new")
+
+    def state(self) -> tuple[str, int]:
+        fields = gate.status(self.task)[1]
+        return fields["phase"], fields["round"]
+
+    def test_fix_after_an_introduced_failure_keeps_the_round(self) -> None:
+        self.checked()
+        raw = (self.task / "checks-1.md").read_bytes()
+        self.call("fix")
+        self.assertEqual(self.state(), ("implementing", 1))
+        self.assertFalse((self.task / "checks-1.md").exists())
+        self.assertEqual((self.task / "checks-1-try1.md").read_bytes(), raw)
+        text = (self.task / "status.md").read_text(encoding="utf-8")
+        self.assertIn("implementing — round 1, fix 1; phase gate", text)
+        self.assertIn("fixture text that must survive", text)
+        event = gate.log_entries(self.task)[-1]
+        self.assertEqual(event["action"], "fix")
+        self.assertEqual(
+            event["fix"], {"schema": "fix/1", "try": 1, "checks": gate.digest(raw)}
+        )
+        self.assertEqual(event["before"], {"phase": "checking", "round": 1})
+        self.assertEqual(event["after"], {"phase": "implementing", "round": 1})
+        self.assertEqual(gate.fix_try(self.task), 1)
+        import doctor
+        import task_list
+
+        shown = task_list.load_task(self.task / "status.md", {})
+        self.assertEqual((shown["round"], shown["shown_round"]), ("1", "1, fix 1"))
+        self.assertIn(
+            "1 implementing (t1 round 1, fix 1)",
+            doctor.check_tasks(self.project).detail,
+        )
+        # The fix try implements and checks with the same evidence as a round.
+        self.call("implement", number=1)
+        self.call("transition", target="checking")
+        self.assertEqual(gate.fix_try(self.task), 1)
+        self.evidence(1)
+        self.call("transition", target="reviewing")
+        self.assertEqual(gate.fix_try(self.task), 0)
+        self.review(1)
+        # stopped() reads only the round-end checks-1.md, never the try file.
+        self.assertEqual(gate.stopped(self.task, 1, PLAN, ["python -V"], 3), "APPROVED")
+        self.call("transition", target="review-approved")
+        self.assertEqual(self.state(), ("review-approved", 1))
+
+    def test_no_or_only_pre_existing_failures_refuse(self) -> None:
+        self.checked(result="PASS")
+        before = (self.task / "status.md").read_bytes()
+        with self.assertRaisesRegex(gate.Refusal, "introduced failure"):
+            self.call("fix")
+        self.assertEqual((self.task / "status.md").read_bytes(), before)
+        refused = gate.log_entries(self.task)[-1]
+        self.assertEqual((refused["action"], refused["allowed"]), ("fix", False))
+        self.assertNotIn("fix", refused)
+        # A failure that already failed on the base is pre-existing: no fix try.
+        self.evidence(0, "FAIL", "ERROR: test_one")
+        self.evidence(1, "FAIL", "ERROR: test_one")
+        with self.assertRaisesRegex(gate.Refusal, "pre-existing failures never"):
+            self.call("fix")
+        self.assertEqual(self.state(), ("checking", 1))
+        self.assertTrue((self.task / "checks-1.md").is_file())
+
+    def test_fix_attempts_bound_each_round(self) -> None:
+        self.checked()
+        self.call("fix")
+        self.call("implement", number=1)
+        self.call("transition", target="checking")
+        self.evidence(1, "FAIL", "ERROR: test_other")
+        with self.assertRaisesRegex(gate.Refusal, "no further fix try in round 1"):
+            self.call("fix")
+        self.assertEqual(self.state(), ("checking", 1))
+        # A higher limit allows a second try, then refuses the third.
+        self.policy("fix_attempts = 2\n")
+        self.call("fix")
+        self.assertTrue((self.task / "checks-1-try2.md").is_file())
+        self.call("implement", number=1)
+        self.call("transition", target="checking")
+        self.evidence(1, "FAIL", "ERROR: test_third")
+        with self.assertRaisesRegex(gate.Refusal, "no further fix try"):
+            self.call("fix")
+        # The tries never count as rounds: round 2 starts its own allowance.
+        self.call("transition", target="reviewing")
+        self.review(1, "CHANGES_REQUESTED")
+        self.call("transition", target="implementing", number=2)
+        self.checked(2)
+        self.call("fix")
+        self.assertEqual(self.state(), ("implementing", 2))
+        self.assertTrue((self.task / "checks-2-try1.md").is_file())
+        self.assertEqual(gate.fix_try(self.task), 1)
+
+    def test_zero_turns_the_loop_off_and_legacy_refuses(self) -> None:
+        self.policy("fix_attempts = 0\n")
+        self.checked()
+        with self.assertRaisesRegex(gate.Refusal, "fix_attempts is 0"):
+            self.call("fix")
+        self.assertEqual(self.state(), ("checking", 1))
+        self.config.unlink()
+        with self.assertRaisesRegex(gate.Refusal, "requires configured policy"):
+            self.call("fix")
+
+    def test_refused_from_other_phases_and_plain_transition_still_refused(
+        self,
+    ) -> None:
+        self.start()
+        self.evidence(1, "FAIL", "ERROR: test_new")
+        for phase in ("implementing", "reviewing"):
+            with self.subTest(phase=phase):
+                self.set_state(phase, 1)
+                with self.assertRaisesRegex(gate.Refusal, "phase checking"):
+                    self.call("fix")
+        self.set_state("checking", 1)
+        with self.assertRaisesRegex(gate.Refusal, "current round"):
+            self.call("fix", number=2)
+        for number in (1, 2):
+            with self.assertRaisesRegex(gate.Refusal, "illegal phase jump"):
+                self.call("transition", target="implementing", number=number)
+        self.assertEqual(self.state(), ("checking", 1))
+        self.assertEqual(gate.fix_try(self.task), 0)
+
+    def test_resume_after_a_crash_completes_the_same_try(self) -> None:
+        self.policy("fix_attempts = 2\n")
+        self.checked()
+        with (
+            patch.object(gate, "move_fix_evidence", side_effect=OSError("crash")),
+            self.assertRaises(gate.Refusal),
+        ):
+            self.call("fix")
+        # The decision is logged; the checks file and status.md are untouched.
+        self.assertEqual(self.state(), ("checking", 1))
+        self.assertTrue((self.task / "checks-1.md").is_file())
+        self.call("fix")
+        self.assertEqual(self.state(), ("implementing", 1))
+        self.assertTrue((self.task / "checks-1-try1.md").is_file())
+        self.assertEqual(gate.fix_try(self.task), 1)
+        # A crash after the move and before status.md completes without a new try.
+        self.call("implement", number=1)
+        self.call("transition", target="checking")
+        self.evidence(1, "FAIL", "ERROR: test_other")
+        with (
+            patch.object(gate, "publish", side_effect=OSError("crash")),
+            self.assertRaises(gate.Refusal),
+        ):
+            self.call("fix")
+        self.assertEqual(self.state(), ("checking", 1))
+        self.assertFalse((self.task / "checks-1.md").exists())
+        self.call("fix")
+        self.assertEqual(self.state(), ("implementing", 1))
+        self.assertEqual(gate.fix_try(self.task), 2)
+        tries = gate.fix_events(
+            gate.log_entries(self.task), gate.log_entries(self.task)[-1]["attempt"], 1
+        )
+        self.assertEqual(sorted({e["fix"]["try"] for e in tries}), [1, 2])
+
+    def test_crash_then_a_check_still_completes_the_same_try(self) -> None:
+        self.policy("fix_attempts = 2\n")
+        self.checked()
+        with (
+            patch.object(gate, "move_fix_evidence", side_effect=OSError("crash")),
+            self.assertRaises(gate.Refusal),
+        ):
+            self.call("fix")
+        # A check action in between logs a checking decision; still the same try.
+        self.call("check", number=1)
+        self.call("fix")
+        self.assertEqual(self.state(), ("implementing", 1))
+        tries = gate.fix_events(
+            gate.log_entries(self.task), gate.log_entries(self.task)[-1]["attempt"], 1
+        )
+        self.assertEqual({e["fix"]["try"] for e in tries}, {1})
+
+    def test_changed_checks_after_a_crash_refuse_before_logging(self) -> None:
+        self.checked()
+        with (
+            patch.object(gate, "move_fix_evidence", side_effect=OSError("crash")),
+            self.assertRaises(gate.Refusal),
+        ):
+            self.call("fix")
+        self.evidence(1, "FAIL", "ERROR: test_rewritten")
+        allowed = sum(e["allowed"] for e in gate.log_entries(self.task))
+        with self.assertRaisesRegex(gate.Refusal, "changed before it was completed"):
+            self.call("fix")
+        # Refused as a decision: no further allowed fix event, nothing moved.
+        self.assertEqual(
+            sum(e["allowed"] for e in gate.log_entries(self.task)), allowed
+        )
+        self.assertFalse((self.task / "checks-1-try1.md").exists())
+        self.assertEqual(self.state(), ("checking", 1))
+
+    def test_publication_snapshot_moves_aside_even_over_a_stale_copy(self) -> None:
+        self.checked()
+        raw = (self.task / "checks-1.md").read_bytes()
+        self.write("publication-check-1.md", "current snapshot\n")
+        self.write("publication-check-1-try1.md", "stale copy\n")
+        gate.move_fix_evidence(self.task, 1, 1, gate.digest(raw))
+        self.assertFalse((self.task / "publication-check-1.md").exists())
+        self.assertEqual(
+            (self.task / "publication-check-1-try1.md").read_text(encoding="utf-8"),
+            "current snapshot\n",
+        )
+        self.assertTrue((self.task / "checks-1-try1.md").is_file())
+
+    def test_fix_count_restarts_with_each_round_start(self) -> None:
+        def entry(action, before, after, **extra):
+            return {
+                "action": action,
+                "allowed": True,
+                "attempt": "a",
+                "before": {"phase": before[0], "round": before[1]},
+                "after": {"phase": after[0], "round": after[1]},
+                **extra,
+            }
+
+        fix = {"fix": {"schema": "fix/1", "try": 1, "checks": "0" * 64}}
+        start = entry("transition", ("baseline", 0), ("implementing", 1))
+        tried = entry("fix", ("checking", 1), ("implementing", 1), **fix)
+        resumed = entry("transition", ("implementing", 1), ("implementing", 1))
+        # A re-plan restarts at baseline round 0, so round 1 starts again.
+        restart = entry("transition", ("baseline", 0), ("implementing", 1))
+        self.assertEqual(gate.fix_events([start, tried, resumed], "a", 1), [tried])
+        self.assertEqual(gate.fix_events([start, tried, restart], "a", 1), [])
+        self.assertEqual(gate.fix_events([start, tried], "other", 1), [])
+
+    def test_tamper_and_forged_fix_evidence_are_detected(self) -> None:
+        self.checked()
+        self.call("fix")
+        # A hand edit past the fix try is refused and parked.
+        self.set_state("reviewing", 1, logged=False)
+        with self.assertRaisesRegex(
+            gate.Refusal, "phase reviewing \\(log: implementing\\)"
+        ):
+            self.call("implement")
+        self.set_state("implementing", 1, logged=False)
+        self.call("implement")
+        path = self.task / "gates.jsonl"
+        lines = path.read_text(encoding="utf-8").splitlines()
+        index = max(i for i, line in enumerate(lines) if '"action": "fix"' in line)
+        original = json.loads(lines[index])
+        for change in (
+            lambda e: e["fix"].update(attempt=4) or e["fix"].pop("try"),
+            lambda e: e["fix"].update({"try": 4}),
+            lambda e: e.pop("fix"),
+            lambda e: e.update(after={"phase": "implementing", "round": 2}),
+            lambda e: e.update(allowed=False),
+        ):
+            forged = json.loads(json.dumps(original))
+            change(forged)
+            lines[index] = json.dumps(forged, sort_keys=True)
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(gate.Refusal, "fix evidence"):
+                gate.log_entries(self.task)
+
+    def test_cli_names_the_fix_action(self) -> None:
+        self.checked()
+        with (
+            patch.object(Path, "home", return_value=self.home),
+            patch.object(gate, "print", create=True) as printed,
+        ):
+            code = gate.main(["fix", "--task-dir", str(self.task)])
+        self.assertIn('"action": "fix"', printed.call_args.args[0])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.state(), ("implementing", 1))
 
 
 if __name__ == "__main__":

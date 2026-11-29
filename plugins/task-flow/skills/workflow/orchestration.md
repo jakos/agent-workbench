@@ -127,7 +127,9 @@ worktree metadata, worktree directory or audited baseline start may exist yet.
 Then create isolation from that validated base. Transition approved to baseline at round 0, using `--worktree .work/<id>/worktree`
 when the worktree was created, or `--worktree none` otherwise. Complete checks-0
 before routing preparation or implementation. Transition to implementing with
-`--round 1`, then checking and reviewing. Both Claude and external routes obey these
+`--round 1`, then checking and reviewing. From checking, only the `fix` action
+returns to implementing at the same round (Phase: check, In-round fix loop); a plain
+transition refuses that edge. Both Claude and external routes obey these
 same gates. Every implementer launch prompt must include exactly one line
 `Task directory: <absolute-task-dir>`; context captured from an exact task-run,
 task-check or task-finish command must agree. Do not infer identity from agent_type
@@ -573,6 +575,40 @@ precondition, not a stop; the same command resumes). Otherwise run subagent
 model"). It writes `checks-<n>.md`. When the
 current round is 0 (approved, no round run yet), run **Phase: baseline** instead.
 
+**In-round fix loop** (configured policy only; `fix_attempts`, default 1, 0 turns it
+off). After `checks-<n>.md` is written, before the review:
+
+1. When `checks-<n>.md` has no introduced failure (FAIL or ERROR that is not
+   pre-existing per `checks-0.md`), go to Phase: review. Pre-existing failures never
+   start a fix try.
+2. Otherwise run
+   `uv run --script "${CLAUDE_PLUGIN_ROOT}/scripts/phase_gate.py" fix --task-dir <absolute-task-dir>`.
+   The gate checks the introduced failures itself with the parser `stopped()` uses,
+   counts this round's tries against `fix_attempts`, moves `checks-<n>.md` to
+   `checks-<n>-try<k>.md` and sets phase `implementing` at the same round n, with the
+   History line `implementing — round n, fix k; phase gate`. A refusal of
+   `no further fix try`, `fix_attempts is 0`, `requires configured policy` or
+   `changed before it was completed` means: go to Phase: review. A refusal for any
+   other reason is a failed precondition: show it and end the command. After a crash,
+   repeating `fix` completes the logged try and never counts a new one.
+3. Run the implementer for fix try k. Claude route: the launch prompt adds the lines
+   `Fix try: <k>` and `Fix try checks: <absolute path of checks-<n>-try<k>.md>`, names
+   no review file, and says: fix only the introduced failures listed there; run each
+   failing command, or its narrowest form, before reporting; do not widen scope or
+   rework other parts of the round; Log lines start `round <n> fix <k> implementer:`.
+   A records-enabled Claude try writes `impl-<n>-fix<k>.json`.
+   External route: add `--fix-try <k>` to the `implement.py` command of Phase:
+   implement step 3d; its records are `impl-<n>-fix<k>.json` and
+   `impl-<n>-fix<k>.progress.jsonl`. `BLOCKED:`, exit 1 and exit 2 behave as in
+   Phase: implement: a failed invocation resumes the same fix try.
+4. Transition to `checking` and run this phase again. It writes a new `checks-<n>.md`;
+   repeat from step 1.
+
+A fix try is not a round: it does not count toward the round cap, and its checks are
+not a no-progress comparison point. Only the round-end `checks-<n>.md` and
+`review-<n>.md` feed the stop rules. Recompute External USD from all `impl-*.json`
+after a try, as after a round.
+
 ## Phase: review (round n)
 
 1. Refuse when the current round is 0. Round 0 is the baseline and has no reviewer; tell
@@ -597,7 +633,10 @@ current round is 0 (approved, no round run yet), run **Phase: baseline** instead
    The runner verifies current-round checks, base, complete inputs and
    `gates.reviewer_independence` before contact. It excludes status Log, implementer
    narratives and earlier reviews. It validates raw review Markdown and permits one
-   artifact repair. Exit 1 or 2: show the diagnostic and end the command without
+   artifact repair. When the round had fix tries, the Claude launch prompt lists the
+   `checks-<n>-try<k>.md` files as history only; the external runner adds them to its
+   inputs the same way. Rounds without fix tries keep the same prompt.
+   Exit 1 or 2: show the diagnostic and end the command without
    changing phase, round or verdict; resume invokes the same role again. Never silently
    fall back to Claude. Only exit 0 publishes a valid `review-<n>.md`: set phase
    `reviewing`, read its Verdict and set `last-verdict`. Recompute task External USD
@@ -608,6 +647,9 @@ current round is 0 (approved, no round run yet), run **Phase: baseline** instead
 
 ```
 new → plan → approval gate → baseline(0) → for n in 1..min(3, max_rounds): implement(n) → check(n) → review(n)
+    check(n): no introduced failures             → review(n)
+              introduced failures, tries left    → fix(n, k) → check(n) → (repeat)
+              introduced failures, no tries left → review(n)
     APPROVED            → phase review-approved; tell the user to run /task-flow:task-finish
     CHANGES_REQUESTED   → n = min(3, max_rounds): escalate (round cap)
                           n >= 2: no-progress check first; if it fires, escalate
@@ -631,6 +673,9 @@ apply identically with and without `--auto`, which never permits an early stop.
 A failure or refusal of an external implementer (Phase: implement, step 3d) ends the
 command like a failed precondition: `status.md` is unchanged and the same command resumes
 the round. It is not a stop and not a judgment that the run cannot pass.
+
+An in-round fix try (Phase: check, In-round fix loop) is not a stop and not a round: the
+run goes on to the review when the tries are used up.
 
 **Never stop early on a prediction that the run cannot pass**, and never skip a round on
 your own judgment. A check that fails every round is not a reason to stop; the no-progress

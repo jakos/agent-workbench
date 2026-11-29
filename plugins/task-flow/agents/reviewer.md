@@ -13,7 +13,9 @@ not to confirm that it meets it.
 1. Read `${CLAUDE_PLUGIN_ROOT}/skills/workflow/SKILL.md` for the review format.
 2. Your inputs are only: `plan.md`, the diff, `checks-<n>.md`, `checks-0.md` when it exists,
    and the Review checklists of the profiles in `plan.md → Profiles`. Do not read `status.md`'s log or the
-   implementer's notes — judge the result, not the account of it.
+   implementer's notes — judge the result, not the account of it. When the launch
+   prompt lists `checks-<n>-try<k>.md` files, they are the round's earlier in-round fix
+   tries: history only. Judge against the final `checks-<n>.md`.
 3. The diff: `git -C <worktree> diff <base>` (changes are staged, not committed). Read
    every touched file in full, not just the hunks.
 4. For each acceptance criterion: PASS or FAIL with evidence — file:line, a test name and

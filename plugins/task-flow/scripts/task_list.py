@@ -17,13 +17,15 @@ timestamp first, task id):
 - group 4, finished: done
 
 A task closed with `phase_gate.py close --landed` shows the phase `done (landed by
-hand)`: its work was finished and merged outside task-flow. The Epic column shows the
+hand)`: its work was finished and merged outside task-flow. While an in-round fix try
+(`phase_gate.py fix`) is implemented or checked, the round shows as `<n>, fix <k>`. The Epic column shows the
 epic a task belongs to (`-` when none). A missing or
 unparsable History timestamp sorts after every dated row of its group.
 Stdlib only, started by `uv run --script`, so it runs on macOS, Linux and Windows.
 """
 
 import argparse
+import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -49,6 +51,9 @@ UNRECOGNISED = 3
 FAR_FUTURE = datetime.max.replace(tzinfo=UTC)
 # The History note phase_gate.py writes when `close --landed` closes a task.
 LANDED = "landed outside task-flow"
+# The History lines phase_gate.py writes when a round starts and when a fix try starts.
+ROUND_START = re.compile(r" implementing — round (\d+); phase gate$")
+FIX_START = re.compile(r" implementing — round (\d+), fix (\d+); phase gate$")
 
 
 def parse_status(text: str) -> dict:
@@ -56,6 +61,7 @@ def parse_status(text: str) -> dict:
     fields: dict[str, str] = {}
     last_bullet: str | None = None
     landed = False
+    fix: tuple[str, str] | None = None
     section = "header"
     for line in text.splitlines():
         if line.startswith("## "):
@@ -68,7 +74,11 @@ def parse_status(text: str) -> dict:
         elif section == "history" and line.startswith("- "):
             last_bullet = line[2:].strip()
             landed = landed or f" {LANDED} — " in line
-    return {"fields": fields, "history": last_bullet, "landed": landed}
+            if ROUND_START.search(line.rstrip()):
+                fix = None
+            elif match := FIX_START.search(line.rstrip()):
+                fix = (match[1], match[2])
+    return {"fields": fields, "history": last_bullet, "landed": landed, "fix": fix}
 
 
 def parse_time(bullet: str | None) -> datetime | None:
@@ -88,17 +98,22 @@ def load_task(path: Path, epic_of: dict[str, str]) -> dict:
     try:
         parsed = parse_status(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError):
-        parsed = {"fields": {}, "history": None, "landed": False}
+        parsed = {"fields": {}, "history": None, "landed": False, "fix": None}
     fields = parsed["fields"]
     phase = fields.get("phase") or "?"
     shown = "done (landed by hand)" if phase == "done" and parsed["landed"] else phase
     moment = parse_time(parsed["history"])
+    number = fields.get("round") or "?"
+    fix = parsed["fix"]
+    trying = phase in ("implementing", "checking") and fix and fix[0] == number
     return {
         "id": task_id,
         "epic": epic_of.get(task_id, "-"),
         "phase": phase,
         "shown": shown,
-        "round": fields.get("round") or "?",
+        "round": number,
+        "shown_round": f"{number}, fix {fix[1]}" if trying else number,
+        "fix": int(fix[1]) if trying else 0,
         "verdict": fields.get("last-verdict") or "?",
         "history": parsed["history"] or "?",
         "group": GROUPS.get(phase, UNRECOGNISED),
@@ -216,7 +231,7 @@ def main() -> int:
                 t["id"],
                 t["epic"],
                 t["shown"],
-                t["round"],
+                t["shown_round"],
                 t["verdict"],
                 t["history"],
             )

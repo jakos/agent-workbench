@@ -2703,6 +2703,148 @@ class RoutingTest(RoundFixture):
         self.assertEqual(server.requests, [])
 
 
+FIX_PLAN = """# Plan: demo
+## Goal
+Do it.
+## Context
+Fixture.
+## Profiles
+python: src/app.py
+## Steps
+1. Change src/app.py (python).
+## Acceptance criteria
+AC1: It works. Verify: test_a
+## Verification commands
+```
+python -V
+uv run pytest -q
+```
+## Project rules
+None.
+## Out of scope
+Other changes.
+## Risks / open questions
+plan-risk: low
+"""
+
+
+def fix_checks(number, second="PASS", detail="ERROR: test_new"):
+    failure = (
+        "none" if second == "PASS" else f"### 2. `uv run pytest -q`\n```\n{detail}\n```"
+    )
+    return (
+        f"# Checks: round {number}\n| # | Command | Result | Exit | Duration |\n"
+        "| --- | --- | --- | --- | --- |\n| 1 | `python -V` | PASS | 0 | 1s |\n"
+        f"| 2 | `uv run pytest -q` | {second} | {0 if second == 'PASS' else 1} | 1s |\n"
+        f"## Failures\n{failure}\n## Not run\nnone\n"
+    )
+
+
+@unittest.skipUnless(shutil.which("git"), "git is not installed")
+class FixTryTest(RoundFixture):
+    """`--fix-try <k>`: the prompt carries the try's failures, records get their own names."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.write_task("plan.md", FIX_PLAN)
+        self.write_task("checks-0.md", fix_checks(0))
+        self.write_task("checks-1-try1.md", fix_checks(1, "FAIL"))
+        self.write_task("review-1.md", REVIEW1)
+
+    def run_in_process(self, recorded, extra=("--fix-try", "1")):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+
+        import phase_gate
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch.dict(os.environ, self.round_env(), clear=True),
+            patch.object(phase_gate, "fix_try", return_value=recorded),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            code = implement.main(
+                self.round_cmd(extra=["--heartbeat", "0", *extra])[2:]
+            )
+        return code, out.getvalue(), err.getvalue()
+
+    def test_fix_try_prompt_and_records(self) -> None:
+        server = self.simple()
+        code, out, err = self.run_in_process(1)
+        self.assertEqual(code, 0, out + err)
+        user = server.requests[0]["body"]["messages"][1]["content"]
+        self.assertIn("Fix try: 1", user)
+        self.assertIn(f"Fix try checks: {self.task / 'checks-1-try1.md'}", user)
+        self.assertIn("- `uv run pytest -q`", user)
+        self.assertNotIn("- `python -V`", user)
+        self.assertIn("ERROR: test_new", user)
+        # The review Fix list is not the input of a fix try.
+        self.assertNotIn("Rename the helper", user)
+        self.assertTrue((self.task / "impl-1-fix1.json").is_file())
+        self.assertTrue((self.task / "impl-1-fix1.progress.jsonl").is_file())
+        self.assertFalse((self.task / "impl-1.json").exists())
+        metrics = json.loads(
+            (self.task / "impl-1-fix1.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(metrics["fix_try"], 1)
+        status = (self.task / "status.md").read_text(encoding="utf-8")
+        self.assertIn("round 1 fix 1 implementer: src/new.py (A)", status)
+
+    def test_fix_try_must_match_the_gate(self) -> None:
+        server = self.simple()
+        code, out, _ = self.run_in_process(1, extra=())
+        self.assertEqual(code, 2)
+        self.assertIn("round 1 is on fix try 1; pass --fix-try 1", out)
+        code, out, _ = self.run_in_process(0)
+        self.assertEqual(code, 2)
+        self.assertIn("the gate recorded no such fix try", out)
+        code, out, _ = self.run_in_process(2, extra=("--fix-try", "2"))
+        self.assertEqual(code, 2)
+        self.assertIn("checks-1-try2.md is missing", out)
+        self.assertEqual(server.requests, [])
+        self.assertFalse(list(self.task.glob("impl-*.json")))
+
+    def test_fix_try_without_introduced_failures_refuses(self) -> None:
+        server = self.simple()
+        self.write_task("checks-1-try1.md", fix_checks(1))
+        code, out, _ = self.run_in_process(1)
+        self.assertEqual(code, 2)
+        self.assertIn("no introduced failure", out)
+        self.assertEqual(server.requests, [])
+
+    def test_fix_try_arguments(self) -> None:
+        for extra, reason in (
+            (("--fix-try", "-1"), "--fix-try must be 1 or more"),
+            (("--fix-try", "1", "--prepare-routing"), "exclude one another"),
+        ):
+            with self.subTest(extra=extra):
+                done = self.run_round(extra=extra)
+                self.assertEqual(done.returncode, 2)
+                self.assertIn(reason, done.stdout)
+
+    def test_accounting_counts_fix_records_once(self) -> None:
+        import role_runtime
+
+        for name, cost in (("impl-1.json", 0.5), ("impl-1-fix1.json", 0.25)):
+            self.write_task(
+                name,
+                json.dumps(
+                    {
+                        "profile": "fake",
+                        "cost_usd": cost,
+                        "tokens": {"input": 10, "output": 5},
+                    }
+                ),
+            )
+        for _ in range(2):  # a resume recomputes, never adds
+            self.assertEqual(role_runtime.impl_usd(self.task), (0.75, False))
+            usd = role_runtime.invocation_usd(self.task)
+            self.assertEqual(usd["stages"]["implementer"], (0.75, False))
+            self.assertEqual(usd["files"], 2)
+            self.assertEqual(role_runtime.invocation_tokens(self.task), (30, False))
+
+
 class InfrastructureClassificationTest(unittest.TestCase):
     def test_connection_timeout_and_unknown_are_distinct(self) -> None:
         profile = {

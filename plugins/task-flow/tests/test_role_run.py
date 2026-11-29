@@ -1114,6 +1114,28 @@ class ReadRolesTest(Base):
             (repo.task / "review-1.md").read_text(encoding="utf-8"), self.review
         )
 
+    def test_reviewer_lists_fix_try_checks_as_history_only(self) -> None:
+        repo, args = self.reviewer_repo()
+        code, calls = self.execute(args, [self.review])
+        self.assertEqual(code, 0)
+        self.assertNotIn("(history only:", json.dumps(json.loads(calls[0].data)))
+        (repo.task / "checks-1-try1.md").write_text(
+            "# Checks: round 1\nEARLIER_FIX_TRY_EVIDENCE\n", encoding="utf-8"
+        )
+        (repo.task / "checks-2-try1.md").write_text("OTHER_ROUND\n", encoding="utf-8")
+        code, calls = self.execute(args, [self.review])
+        self.assertEqual(code, 0)
+        prompt = json.dumps(json.loads(calls[0].data))
+        self.assertIn(
+            "checks-1-try1.md (history only: an earlier in-round fix try", prompt
+        )
+        self.assertIn("EARLIER_FIX_TRY_EVIDENCE", prompt)
+        self.assertNotIn("OTHER_ROUND", prompt)
+        self.assertEqual(
+            [p.name for p in role_run.fix_try_checks(repo.task, 1)],
+            ["checks-1-try1.md"],
+        )
+
     def test_review_transport_failure_preserves_artifact_and_usage_uncertainty(
         self,
     ) -> None:
