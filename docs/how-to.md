@@ -14,7 +14,8 @@ uv tool install ruff
 Open Claude Code in the repository. Ask it to bootstrap the project, identify the
 verification gate and write a concise CLAUDE.md. dev-baseline's project-bootstrap
 skill guides this setup; python-tooling handles Python setup and formatting,
-debug-systematically guides investigations, and commit-and-pr helps prepare changes.
+debug-systematically guides investigations, commit-and-pr helps prepare changes,
+and write-docs keeps committed docs short and timeless.
 Python edits are formatted automatically. For a separate code review, invoke:
 
 ```text
