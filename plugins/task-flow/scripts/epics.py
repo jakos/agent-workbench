@@ -122,6 +122,7 @@ ATTEMPTS_DIRNAME = "attempts"
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 HEADER_KEYS = ("title", "goal", "base", "state", "delivery", "active-run")
 STATES = ("pending", "active", "paused", "completed")
+STATE_ALIAS_DONE = "done"  # read as `completed`
 DELIVERIES = ("per-task", "epic")
 TASKS_HEADER = ("#", "Task", "Depends on")
 FIELD_RE = re.compile(r"^- ([a-z-]+): (.*)$")
@@ -306,8 +307,14 @@ def parse_epic(
     epic_id: str,
     root: Path | None = None,
     errors: list[str] | None = None,
+    check_tasks: bool = True,
 ) -> Epic:
     """Strictly parse epic.md text; with `root`, also check member tasks exist.
+
+    `state: done` is read as `completed`. With `root`, a dependency on a task outside
+    the epic whose phase is `done` is already satisfied: the row becomes a root. Any
+    other dependency outside the epic is refused. `check_tasks=False` skips only the
+    member-task check.
 
     With an `errors` list, independent errors (each header field, each Tasks row, each
     History line, each member task) are appended and parsing carries on; only a broken
@@ -354,6 +361,8 @@ def parse_epic(
             f"the header must hold exactly {', '.join(HEADER_KEYS)}, in order{extra_note}",
         )
     state = fields.get("state", "")
+    if state == STATE_ALIAS_DONE:
+        state = "completed"  # a common hand edit; the next mutation writes `completed`
     if "state" in fields and state not in STATES:
         _report(errors, f"state must be one of {', '.join(STATES)}, got {state!r}")
     delivery = fields.get("delivery", "")
@@ -384,7 +393,7 @@ def parse_epic(
             f"epic.md must hold exactly '## Tasks' then '## History', got {names}"
         )
 
-    tasks = _parse_tasks(sections[0][1], epic_id, errors)
+    tasks = _parse_tasks(sections[0][1], epic_id, errors, root)
     history = _parse_history(sections[1][1], errors)
     epic = Epic(
         epic_id=epic_id,
@@ -397,7 +406,7 @@ def parse_epic(
         tasks=tasks,
         history=history,
     )
-    if root is not None:
+    if root is not None and check_tasks:
         for row in tasks:
             try:
                 require_member_task(root, row.task_id)
@@ -407,7 +416,10 @@ def parse_epic(
 
 
 def _parse_tasks(
-    body: list[str], epic_id: str, errors: list[str] | None = None
+    body: list[str],
+    epic_id: str,
+    errors: list[str] | None = None,
+    root: Path | None = None,
 ) -> list[EpicTask]:
     rows: list[str] = []
     header_seen = False
@@ -431,6 +443,12 @@ def _parse_tasks(
         rows.append(line)
     tasks: list[EpicTask] = []
     seen: set[str] = set()
+    # Every row's task, so a forward dependency is told apart from one outside the epic.
+    row_ids = {
+        cells[1]
+        for cells in map(_table_cells, rows)
+        if cells and len(cells) == len(TASKS_HEADER)
+    }
     for number, line in enumerate(rows, 1):
         cells = _table_cells(line)
         assert cells is not None
@@ -460,6 +478,29 @@ def _parse_tasks(
                     f"{task_id} lists {deps_text!r}: an epic task has at most one "
                     f"parent ({MULTIPLE_PARENTS_HINT})",
                 )
+            elif parents[0] not in seen and parents[0] not in row_ids:
+                # A dependency on a task outside the epic: satisfied when it is done.
+                outside = parents[0]
+                try:
+                    phase = (
+                        status_phase(root, outside)
+                        if root is not None and ID_RE.match(outside)
+                        else None
+                    )
+                except EpicError as exc:
+                    _report(
+                        errors,
+                        f"{task_id} depends on {outside!r}, which is not an earlier "
+                        f"row nor a known task ({exc})",
+                    )
+                else:
+                    if phase != "done":
+                        _report(
+                            errors,
+                            f"{task_id} depends on {outside!r}, a task outside the "
+                            f"epic that is not done (phase {phase or 'unknown'}); "
+                            "only a done task outside the epic counts as satisfied",
+                        )
             elif parents[0] not in seen:
                 _report(
                     errors,
@@ -522,7 +563,7 @@ def load_epic(root: Path, epic_id: str, check_tasks: bool = True) -> Epic:
     path = epic_path(root, epic_id)
     if not path.is_file():
         raise EpicError(f"no epic {epic_id!r} under {work_dir(root) / EPICS_DIRNAME}")
-    epic = parse_epic(read_epic_text(path), epic_id, root if check_tasks else None)
+    epic = parse_epic(read_epic_text(path), epic_id, root, check_tasks=check_tasks)
     epic.path = path
     return epic
 

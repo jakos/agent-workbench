@@ -622,6 +622,57 @@ class LinkTest(Fixture):
         self.assertIn("derived state", err)
 
 
+class HandEditTest(Fixture):
+    def test_state_done_is_read_as_completed_and_rewritten(self):
+        self.task("a", "done")
+        self.task("b", "done")
+        self.epic(epic_text(state="done"))
+        self.assertIn("state completed", self.out("validate", ".", "demo"))
+        self.task("c")
+        self.out("add", ".", "demo", "--tasks", "c")
+        self.assertIn(b"- state: pending\n", self.epic_bytes())
+        self.assertNotIn(b"- state: done\n", self.epic_bytes())
+
+    def test_dependency_outside_the_epic(self):
+        self.task("a")
+        self.task("other", "done")
+        self.task("open-elsewhere", "approved", plan=True)
+        # A done task outside the epic is already satisfied: the row is a root.
+        self.epic(epic_text(rows=(("1", "a", "other"),)))
+        self.assertIn("ok: demo", self.out("validate", ".", "demo"))
+        epic = epics.load_epic(self.root, "demo")
+        self.assertIsNone(epic.row_of("a").depends)
+        self.assertIsNone(
+            epics.load_epic(self.root, "demo", check_tasks=False).row_of("a").depends
+        )
+        refusals = {
+            "open-elsewhere": "not done",
+            "ghost": "nor a known task",
+        }
+        for parent, needle in refusals.items():
+            with self.subTest(parent=parent):
+                self.epic(epic_text(rows=(("1", "a", parent),)))
+                self.assertIn(needle, self.refused("validate", ".", "demo"))
+        # Forward, cyclic and two-parent dependencies and a zoneless History stay refused.
+        self.task("b")
+        for rows, history, needle in (
+            ((("1", "a", "b"), ("2", "b", "-")), None, "not an earlier row"),
+            ((("1", "a", "b"), ("2", "b", "a")), None, "not an earlier row"),
+            ((("1", "a", "-"), ("2", "b", "a, other")), None, "at most one"),
+            (
+                (("1", "a", "-"),),
+                ("- 2020-01-05T00:00:00 created — fixture",),
+                "needs a zone",
+            ),
+        ):
+            with self.subTest(rows=rows):
+                kwargs = {"rows": rows}
+                if history:
+                    kwargs["history"] = history
+                self.epic(epic_text(**kwargs))
+                self.assertIn(needle, self.refused("validate", ".", "demo"))
+
+
 class FrozenTest(Fixture):
     def test_frozen_member_is_not_failed_and_dependents_wait(self):
         self.task("a", "frozen")
