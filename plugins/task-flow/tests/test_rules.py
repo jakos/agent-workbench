@@ -206,6 +206,63 @@ class RulesTest(unittest.TestCase):
                 with self.subTest(path=path):
                     self.assertIsNone(rules.witness_write(path, project))
 
+    def test_redirect_is_a_mutation_of_its_target_only(self) -> None:
+        root = WITNESS_ROOT.as_posix()
+        for command in (
+            f"ls {root} 2>&1",
+            f"ls {root} > out.txt",
+            f"cat {root}/x.json 2>/dev/null",
+            f'ls "{root}" 2>$null',
+            f"ls {root} >&2",
+            "ls ~/.claude/task-flow/approval-witnesses 2>&1",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(rules.witness_command(command, Path.cwd()))
+                for role in rules.ROLES:
+                    self.assertIsNone(rules.check_command(command, role))
+        for command in (
+            f"echo x > {root}/a.json",
+            f"echo x >> {root}/a.json",
+            f'echo x > "{root}/a.json"',
+            f"ls 2> {root}/a.json",
+            f"ls &> {root}/a.json",
+            f"ls >& {root}/a.json",
+            "echo x > ~/.claude/task-flow/approval-witnesses/a.json",
+            "echo x > fake/approval-witnesses/h/t1-approve.json",
+            f"rm -rf {root}",
+            f"mv x {root}",
+            f"python {root}/x.py",
+            f"ls {root} 2>&1; rm -rf {root}",
+            # Indirection: the target is not a literal path, or a literal relative
+            # path after a directory change or an assignment.
+            f"W={root}; echo x > $W/a.json",
+            f"cd {root} && echo x > a.json",
+            f"pushd {root} && echo x > a.json",
+            f'Set-Location {root}; "x" > a.json',
+            f'$p = "{root}/a.json"; "x" > $p',
+            f"echo x > $(echo {root})/a.json",
+            f"echo x > `echo {root}`/a.json",
+            f"echo x > {WITNESS_ROOT.parent.as_posix()}/witn*/a.json",
+            f"echo x > {WITNESS_ROOT.parent.as_posix()}/witnesse?/a.json",
+            # Another command on the same line can alias a literal target.
+            f"ln -s {root} lnk && echo x > lnk/a.json",
+            f"ln {root}/h/t1-approve.json f.json && echo x > f.json",
+            f"cmd /c mklink /J lnk {root} & echo x > lnk/a.json",
+            f"subst W: {root} & echo x > W:/a.json",
+            f"New-PSDrive -Name W -PSProvider FileSystem -Root {root}; 'x' > W:/a.json",
+            f"ls {root} | sort > out.txt",
+            # A line continuation splits the target.
+            f"echo x >\\\n{root}/a.json",
+            f"echo x > \\\n {root}/a.json",
+            # A quoted part followed by an unquoted tail is one shell word.
+            f'echo x > "{WITNESS_ROOT.parent.as_posix()}"/witnesses/a.json',
+            f'echo x > ""{root}/a.json',
+            'echo x > "$HOME"/.claude/task-flow/approval-witnesses/a.json',
+            'cmd /c "echo x>"%USERPROFILE%"\\.claude\\task-flow\\approval-witnesses\\a.json"',
+        ):
+            with self.subTest(command=command):
+                self.assertIsNotNone(rules.witness_command(command, Path.cwd()))
+
     @unittest.skipUnless(sys.platform == "win32", "8.3 short names exist on Windows")
     def test_short_name_spelling_of_witness_root_is_protected(self) -> None:
         import ctypes
