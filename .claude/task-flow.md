@@ -18,7 +18,7 @@
      records, so a clean runner matches a local run. [gates] workers = 4 in the project
      models file bounds independent commands; reports retain input order. Dependent
      commands require workers = 1 (the serial default). Full shared-list parity and
-     all 28 commands remain required. -->
+     all 29 commands remain required. -->
 
 ### python, docs, config, generic
 ```
@@ -48,6 +48,7 @@ uvx ruff==0.17.3 check plugins/task-flow/scripts plugins/task-flow/tests
 uvx ruff==0.17.3 format --check plugins/task-flow/scripts plugins/task-flow/tests
 claude plugin validate .
 uv run --script plugins/task-flow/tests/test_phase_gate.py
+uv run --script plugins/task-flow/tests/test_merge_task.py
 uv run --script plugins/task-flow/tests/test_publish_task.py
 uv run --script plugins/task-flow/tests/test_sandbox.py
 ```

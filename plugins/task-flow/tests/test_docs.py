@@ -172,7 +172,7 @@ class DocumentationTest(unittest.TestCase):
                     "input order",
                     "Dependent commands require `workers = 1`",
                     "full shared-list parity",
-                    "28 commands",
+                    "29 commands",
                 ):
                     self.assertIn(phrase, text)
         template = (plugin / "templates/models.toml").read_text(encoding="utf-8")

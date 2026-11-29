@@ -409,6 +409,27 @@ mode = "full"
                 shared.assert_called_once_with(text)
         self.assertFalse(policy.decide("merge", self.load(), self.project)["allowed"])
 
+    def test_merge_settings_and_legacy_never_merge(self) -> None:
+        (self.task / "status.md").write_text("- round: 1\n", encoding="utf-8")
+        (self.task / "review-1.md").write_text(
+            "# Review\n## Human attention\nrisk: low\nwhy: Fixture\n- none\n## Verdict: APPROVED\n",
+            encoding="utf-8",
+        )
+        # No policy file: Finish has no merge key, so merge is never automatic.
+        finish = self.project / ".claude" / "task-flow.md"
+        finish.parent.mkdir(parents=True, exist_ok=True)
+        finish.write_text("## Finish\n- push: yes\n- pr: yes\n", encoding="utf-8")
+        legacy = policy.decide("merge", self.load(), self.project, task_dir=self.task)
+        self.assertEqual(self.load()["mode"], "legacy")
+        self.assertFalse(legacy["allowed"])
+        for setting, allowed in (("ask", False), ("auto", True)):
+            with self.subTest(setting=setting):
+                self.write(f'merge = "{setting}"')
+                result = policy.decide(
+                    "merge", self.load(), self.project, task_dir=self.task
+                )
+                self.assertEqual((result["allowed"], result["risk"]), (allowed, None))
+
     def test_invalid_status_never_uses_a_stale_low_review(self) -> None:
         self.write('merge = "auto-low-risk"')
         (self.task / "review-2.md").write_text(

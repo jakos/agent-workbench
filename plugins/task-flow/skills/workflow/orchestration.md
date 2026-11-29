@@ -292,7 +292,7 @@ environment; a sandbox error never starts a host command. Existing per-runner ti
 and exit conventions remain unchanged.
 
 For this repository, full shared-list parity still applies: `.claude/task-flow.md`
-and `.claude/task-flow.release.toml` retain the same ordered 28 commands, including
+and `.claude/task-flow.release.toml` retain the same ordered 29 commands, including
 both pinned Ruff checks and plugin validation. `verify.py` refuses disagreement,
 missing, duplicate or stale test entries and self-reference before execution.
 
@@ -317,11 +317,12 @@ updates it. Kinds and the command each one names:
 | `retry` | a failed epic member | `/task-flow:task-epic retry <epic-id> <id> --authorized` |
 | `release` | the release approval gate in an unattended run | `/task-flow:task-release --target <t>` |
 | `recover` | an unreadable gate log, or a status header that differs from it (written by `phase_gate.py` itself) | `phase_gate.py recover --source user` in a separate terminal for a torn log; restore the named header fields for a mismatch |
+| `merge` | `merge_task.py` did not fast-forward an approved task (policy asks, a parent is not merged, or a refusal) | `git switch <base> && git merge --ff-only task/<id>` (`git merge` when diverged), then `merge_task.py --task-dir .work/<id> --source user` to record it |
 | `question` | anything else only the user can answer | the answer's destination |
 
 The inbox grants nothing: every authority still needs its own typed command. The gate
-resolves the item when the matching event lands — approval, grant, re-plan, epic retry
-or recovery — by moving it to `.work/_inbox/resolved/`; `inbox.py resolve --task <id>
+resolves the item when the matching event lands — approval, grant, re-plan, epic retry,
+recovery or recorded merge — by moving it to `.work/_inbox/resolved/`; `inbox.py resolve --task <id>
 --kind <kind>` does the same for a `question` or `release` the user settled. The user
 reads all open items with `/task-flow:task-inbox`.
 
