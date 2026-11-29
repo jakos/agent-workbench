@@ -7,7 +7,7 @@
 # no_progress_stop = true # false is refused: this is a workflow invariant
 # push = "ask" # ask | auto
 # pr = "ask" # ask | auto
-# merge = "ask" # ask | auto-low-risk | auto; execution belongs to a later task
+# merge = "ask" # ask | auto-low-risk | auto; local fast-forward into the base after finish (project file only)
 # release = "ask" # ask | auto; auto requires this explicit key, never a preset
 # isolation_required = false # autonomous requires an active backend regardless
 # budget_tokens = 100000 # positive integer; absent means no policy limit

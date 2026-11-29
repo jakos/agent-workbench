@@ -211,9 +211,9 @@ Absent bounds leave command-line budgets unchanged; never increase a saved bound
 
 With a file, Phase: finish calls `policy.py decide push` and `policy.py decide pr`:
 exit 0 permits the action, exit 1 asks. Policy wins over conflicting Finish values;
-doctor warns. Local commit and remove-worktree still follow Finish. Merge is
-parsed, validated and shown; merge execution is deferred. Opt-in push/PR execution
-uses the external trusted launcher in Phase: finish.
+doctor warns. Local commit and remove-worktree still follow Finish. Merge runs in
+Phase: finish step 6 through `merge_task.py`, which calls `policy.py decide merge`
+itself. Opt-in push/PR execution uses the external trusted launcher in Phase: finish.
 Release skips its approval gate only for `policy.py decide release` returning
 `auto (explicit)` (exit 0); every preset and legacy mode asks.
 
@@ -795,8 +795,10 @@ completed, and that the `## Tasks` table matches the epic's rows and dependencie
      Every within-task stop (BLOCKED, APPROVED, no progress, round cap) and "never stop
      early" apply unchanged and end only that task. On `review-approved` follow Phase:
      finish steps 1–3, 5 and 6, and replace step 4 with: no push, no PR, keep the worktree,
-     ask nothing; these go into `report.md`. After every subagent call add its
-     `total_tokens` to the task's `Tokens used`; that column stays Claude subagents only,
+     ask nothing; these go into `report.md`. Step 6's merge runs with `--unattended`:
+     append its line to `run.md` History as `merge <id>: <line>`. A parked or refused
+     merge leaves a `merge` inbox item and never stops the run or fails the task.
+     After every subagent call add its `total_tokens` to the task's `Tokens used`; that column stays Claude subagents only,
      an external implementer round (Phase: implement, step 3d) adds nothing to it. After
      each external implementer round that exits 0, 1 or 3, read
      `.work/<id>/impl-<n>.json` and recompute the task's External USD from all
@@ -827,7 +829,8 @@ completed, and that the `## Tasks` table matches the epic's rows and dependencie
    `at least` when any is `unknown`) and the external USD (the sum of the `External USD`
    column, `at least` when any row is `unknown` — a null CLI cost is never added as 0 —,
    or `0` when the column is absent), the branch stack in order (the last `done`
-   branch contains all finished work), skipped
+   branch contains all finished work), which tasks were merged into the base and which
+   wait in the inbox, skipped
    and failed tasks with their `summary.md`, and what is left to the user: push, PRs,
    worktree removal. Show it.
 
@@ -973,9 +976,11 @@ All `epics.py` calls run from the repository root:
    filters tasks by membership. When the epic is completed, `epics.py report . <epic-id>`
    writes `.work/_epics/<epic-id>/report.md` (goal, results, cumulative spend,
    failures/retries, **all** delivery branches); partial completion is never reported as
-   success. `delivery` (per-task | epic) is intent only until `agent-pr-path` merges: this
-   task performs no push, PR, merge or aggregate integration commit, and a branched forest
-   reports all of its branches rather than claiming the last one contains the epic.
+   success. `delivery` (per-task | epic) is intent only until `agent-pr-path` merges: an
+   epic performs no push, PR or aggregate integration commit; each member reaches the
+   epic's base only through Phase: finish step 6's fast-forward merge, and a branched
+   forest reports all of its branches rather than claiming the last one contains the epic.
+   A child of a merged parent starts from the epic's base (`autopilot.py base`).
 5. **retry.** A failed member is retried through the epic: `epics.py retry . <epic-id>
    <task-id> --authorized` archives the task's current round artifacts
    (`checks-*.md`, `review-*.md`, `impl-*.json`, `summary.md`) under
@@ -1046,6 +1051,22 @@ All `epics.py` calls run from the repository root:
 6. With a policy file, call `policy.py decide push` and `policy.py decide pr`
    with the project and isolation arguments from Policy. Exit 0 permits the action;
    exit 1 asks first; exit 2 refuses. Without a file, use Finish as today.
+   **Merge.** Then, from the repository root, run
+   `uv run --quiet --script "${CLAUDE_PLUGIN_ROOT}/scripts/merge_task.py" --task-dir <absolute-task-dir> --isolation <active|none>`
+   (add `--unattended` in autopilot and epic runs) and show its line. It
+   fast-forwards `task/<id>` into the task's base branch in the root checkout when
+   `policy.py decide merge` allows it (`auto`; `auto-low-risk` only for a `risk: low`
+   review), records `merged — <sha> into <branch>; source policy|user` in History and
+   `gates.jsonl`, and closes the `merge` inbox item. It never creates a merge commit,
+   rebases, pushes or touches a remote. Exit 0: merged, already recorded, or
+   `merge: off` (no project policy file, or publication opt-in). Exit 1 `ask: …`: ask
+   the user; only on their own yes in this conversation run it again with
+   `--source user` (never in an unattended run); on no leave the branch. Other exit 1
+   lines (`parked`, `waits for task/<parent>`) and exit 2 (refused: the gate, the root
+   checkout on another branch, a diverged base, or local work at a path the merge
+   writes; nothing changed) leave or name a `merge` inbox item; carry on. Exit 3: Git
+   ran but the merge is not recorded; show the line, the inbox item says what to check.
+   Never merge, switch branches or stash for it by hand.
    Ask before removing the worktree unless Finish allows it.
 7. Phase `done`.
 8. **Prune** (not asked): from the repository root run
