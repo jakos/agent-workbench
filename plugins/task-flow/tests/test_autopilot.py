@@ -7,6 +7,7 @@
 Run: uv run --script plugins/task-flow/tests/test_autopilot.py
 """
 
+import json
 import os
 import shutil
 import subprocess
@@ -37,6 +38,30 @@ class RunWriteTest(unittest.TestCase):
             with self.assertRaisesRegex(autopilot.Refusal, "changed since"):
                 autopilot.update_run(path, digest, original)
             self.assertEqual((path / "run.md").read_text(encoding="utf-8"), update)
+
+
+def append_merge(task_dir, into, allowed=True, schema="merge/1"):
+    """A gate-log merge record in the strict shape phase_gate.py writes."""
+    event = {
+        "schema": "phase-gate/1",
+        "task": Path(task_dir).name,
+        "run": None,
+        "time": "2026-11-29T00:00:00+00:00",
+        "action": "merge",
+        "before": {"phase": "done", "round": 1},
+        "after": {"phase": "done", "round": 1},
+        "allowed": allowed,
+        "reason": "allowed" if allowed else "refused",
+        "policy": "0" * 64,
+        "source": "policy",
+        "plan": "0" * 64,
+        "attempt": "0" * 64,
+        "ceiling": 0,
+    }
+    if allowed:
+        event["merge"] = {"schema": schema, "commit": "0" * 40, "into": into}
+    with (Path(task_dir) / "gates.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(event) + "\n")
 
 
 def plan(steps=2, criteria=3, commands=2):
@@ -73,6 +98,9 @@ class RunFixture(unittest.TestCase):
         )
         if plan_text is not None:
             (directory / "plan.md").write_text(plan_text, encoding="utf-8")
+
+    def merged(self, task_id, into, allowed=True):
+        append_merge(self.root / ".work" / task_id, into, allowed)
 
     def run_md(
         self,
@@ -625,7 +653,6 @@ class PlannerKindTest(RunFixture):
         )
 
     def write_metrics(self, task_id, name, payload):
-        import json
 
         path = self.root / ".work" / task_id / name
         path.write_text(json.dumps(payload), encoding="utf-8")
@@ -1340,6 +1367,13 @@ class EpicSourceTest(RunFixture):
         # the child uses its completed parent's branch, not the last done row
         self.assertEqual(self.out_base("c"), "task/a")
 
+    def test_base_child_of_a_merged_parent_uses_the_epic_base(self):
+        self.make_epic([("a", None), ("c", "a")], base="epic-base")
+        self.epic_run([("a", "-", "10", "done"), ("c", "a", "0", "approved")])
+        self.assertEqual(self.out_base("c"), "task/a")
+        self.merged("a", "epic-base")
+        self.assertEqual(self.out_base("c"), "epic-base")
+
     def test_base_refuses_child_with_parent_not_done(self):
         self.make_epic([("a", None), ("c", "a")])
         self.epic_run([("a", "-", "0", "approved"), ("c", "a", "0", "approved")])
@@ -1415,6 +1449,35 @@ class BaseTest(RunFixture):
         result = self.call_base("a")
         self.assertEqual((result.returncode, result.stdout), (2, b""))
         self.assertTrue(result.stderr)
+
+    def test_base_follows_a_merged_parent_into_the_run_base(self):
+        self.run_md(
+            [
+                ("a", "-", "10", "done"),
+                ("b", "a", "0", "approved"),
+            ]
+        )
+        self.assertEqual(self.out_base("b"), "task/a")
+        self.merged("a", "main", allowed=False)
+        self.assertEqual(self.out_base("b"), "task/a")
+        # A hand-appended line the strict gate parser rejects never moves the base.
+        log = self.root / ".work" / "a" / "gates.jsonl"
+        before = log.read_bytes()
+        with log.open("a", encoding="utf-8") as handle:
+            handle.write(
+                '{"action": "merge", "allowed": true, "merge": {"into": "main"}}\n'
+            )
+        self.assertEqual(self.out_base("b"), "task/a")
+        log.write_bytes(before)
+        append_merge(log.parent, "main", schema="merge/2")
+        self.assertEqual(self.out_base("b"), "task/a")
+        log.write_bytes(before)
+        self.merged("a", "elsewhere")
+        self.assertEqual(self.out_base("b"), "task/a")
+        self.merged("a", "main")
+        self.assertEqual(self.out_base("b"), "main")
+        self.assertEqual(autopilot.merged_into(self.root / ".work", "a"), "main")
+        self.assertIsNone(autopilot.merged_into(self.root / ".work", "b"))
 
 
 class RoutingTest(RunFixture):
@@ -1639,6 +1702,38 @@ class WorkflowBreakerTest(GateFixture):
         self.assertEqual(
             sum(e["action"] == "approve" for e in phase_gate.log_entries(self.task)), 1
         )
+
+    def test_merged_parent_moves_the_next_task_to_the_updated_base(self) -> None:
+        import phase_gate
+
+        self.approve()
+        parent = self.task.with_name("parent")
+        parent.mkdir()
+        (parent / "plan.md").write_text(
+            (self.task / "plan.md").read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        (parent / "status.md").write_text(
+            "# Status: parent\n- phase: done\n", encoding="utf-8"
+        )
+        run = self.project / ".work" / "_autopilot" / "r1"
+        run.mkdir(parents=True)
+        (run / "run.md").write_text(
+            "# Autopilot: r1\n- mode: full\n- base: main\n- budget: none\n- planning-tokens: 0\n- continue-past: none\n- bootstrap: none\n- state: running\n## Tasks\n| # | Task | Depends on | Tokens used |\n| --- | --- | --- | --- |\n| 1 | parent | - | 0 |\n| 2 | t1 | parent | 0 |\n## History\n",
+            encoding="utf-8",
+        )
+        append_merge(parent, "main")
+        with mock.patch.object(
+            phase_gate,
+            "local_branch",
+            side_effect=lambda task, branch: branch in ("main", "task/parent"),
+        ):
+            selected = autopilot.base_line(str(run), "t1")
+            self.assertEqual(selected, "main")
+            with self.assertRaisesRegex(phase_gate.Refusal, "required stacked base"):
+                self.call("rebase", base="task/parent")
+            self.call("rebase", base=selected)
+        self.assertEqual(phase_gate.status(self.task)[1]["base"], "main")
+        self.call("transition", target="baseline")
 
     def test_fabricated_in_progress_phase_does_not_bypass_breaker(self) -> None:
         import phase_gate

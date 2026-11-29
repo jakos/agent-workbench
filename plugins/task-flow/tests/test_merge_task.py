@@ -141,12 +141,21 @@ class MergeFixture(unittest.TestCase):
         risk: str = "low",
     ) -> Path:
         """A task the gate took to review-approved, with one commit on task/<id>."""
+        return self.complete(self.approved(task_id, base), files=files, risk=risk)
+
+    def approved(self, task_id: str, base: str = "main") -> Path:
         task = self.project / ".work" / task_id
         task.parent.mkdir(exist_ok=True)
         gate.initialize(task, base, home=self.home)
         (task / "plan.md").write_text(PLAN, encoding="utf-8", newline="\n")
         self.decide(task, "transition", target="planned")
         self.decide(task, "approve", source="policy")
+        return task
+
+    def complete(
+        self, task: Path, *, files: dict[str, str] | None = None, risk: str = "low"
+    ) -> Path:
+        task_id, base = task.name, gate.status(task)[1]["base"]
         self.decide(task, "transition", target="baseline")
         (task / "checks-0.md").write_text(checks(0), encoding="utf-8", newline="\n")
         self.decide(task, "transition", target="implementing", number=1)
@@ -445,6 +454,66 @@ class MergeTest(MergeFixture):
             )
         self.decide(task, "transition", target="done")
         self.assertEqual(self.merge(task)[0], 0)
+
+    def test_epic_chain_of_two_tasks_merges_both_in_order(self) -> None:
+        import autopilot
+        import epics
+
+        first = self.finished("a")
+        self.assertEqual(self.merge(first)[0], 0)
+        self.decide(first, "transition", target="done")
+        second = self.approved("b")
+        epic = epics.Epic(
+            epic_id="demo",
+            title="T",
+            goal="G",
+            base="main",
+            state="active",
+            delivery="per-task",
+            active_run="r1",
+            tasks=[
+                epics.EpicTask(number=1, task_id="a", depends=None),
+                epics.EpicTask(number=2, task_id="b", depends="a"),
+            ],
+            history=["- 2026-11-29T00:00:00Z created — fixture"],
+        )
+        folder = self.project / ".work" / "_epics" / "demo"
+        folder.mkdir(parents=True)
+        (folder / "epic.md").write_bytes(epics.render_epic(epic).encode("utf-8"))
+        run = self.project / ".work" / "_autopilot" / "r1"
+        run.mkdir(parents=True)
+        (run / "run.md").write_text(
+            "# Autopilot: r1\n- mode: full\n- base: main\n- budget: none\n"
+            "- planning-tokens: 0\n- continue-past: none\n- bootstrap: none\n"
+            "- source: epic\n- epic: demo\n- state: running\n## Tasks\n"
+            "| # | Task | Depends on | Tokens used |\n| --- | --- | --- | --- |\n"
+            "| 1 | a | - | 0 |\n| 2 | b | a | 0 |\n## History\n",
+            encoding="utf-8",
+        )
+        # The child of a merged parent starts from the epic base, not task/a.
+        base = autopilot.base_line(str(run), "b")
+        self.assertEqual(base, "main")
+        with self.assertRaisesRegex(gate.Refusal, "required stacked base"):
+            self.decide(second, "rebase", base="task/a")
+        self.decide(second, "rebase", base=base)
+        self.complete(second)
+        self.assertTrue(
+            subprocess.run(
+                ["git", "merge-base", "--is-ancestor", "task/a", "task/b"],
+                cwd=self.project,
+                check=False,
+            ).returncode
+            == 0
+        )
+        code, line = self.merge(second, unattended=True)
+        self.assertEqual(code, 0, line)
+        self.assertEqual(self.tip("main"), self.tip("task/b"))
+        self.assertIn("into main", self.history(first)[0])
+        self.assertIn("into main", self.history(second)[0])
+        self.assertEqual(
+            self.git("log", "--format=%s", "main").splitlines()[:2],
+            ["feat: b", "feat: a"],
+        )
 
     def test_cli_internal_error_is_a_refusal(self) -> None:
         with patch.object(merge_task, "merge", side_effect=RuntimeError("boom")):

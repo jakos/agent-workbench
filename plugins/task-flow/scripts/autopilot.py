@@ -727,11 +727,18 @@ def merge_target(work: Path, base: str) -> tuple[str, str | None]:
     return base, None
 
 
+def landed(work: Path, task_id: str, base: str | None) -> str:
+    """`base` when `task/<task_id>` was recorded as merged into it, else the branch."""
+    return base if base and merged_into(work, task_id) == base else f"task/{task_id}"
+
+
 def base_line(run_dir_arg: str, task_id: str) -> str:
     """`task/<id>` of the last done row, the run's base when nothing is done.
 
     For a `source: epic` run: the epic's `base` for a root row, and `task/<parent>` for
     a row whose single parent is done — irrespective of unrelated completed rows.
+    A `task/<id>` the gate recorded as merged into that base (merge_task.py) gives the
+    base itself, so the next task starts from the updated base branch.
     """
     run = load_run(run_dir_arg, for_next=False)
     task = next((t for t in run["tasks"] if t["id"] == task_id), None)
@@ -753,14 +760,14 @@ def base_line(run_dir_arg: str, task_id: str) -> str:
                     f"parent {parent} of {task_id} is not done "
                     f"(phase {parent_row['phase']})"
                 )
-            return f"task/{parent}"
+            return landed(work, parent, run["epic_base"])
         assert run["epic_base"] is not None
         return run["epic_base"]
     last_done = None
     for row in run["tasks"]:
         if row["phase"] in FINISHED_OK:
             last_done = row["id"]
-    return f"task/{last_done}" if last_done is not None else run["base"]
+    return landed(work, last_done, run["base"]) if last_done else run["base"]
 
 
 def spent(run: dict) -> tuple[int, bool]:
