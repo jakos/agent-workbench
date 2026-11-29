@@ -912,6 +912,16 @@ class PhaseGateTest(GateFixture):
             finally:
                 process.kill()
                 process.wait(timeout=10)
+        # Windows frees a killed process's locks shortly after it exits, not at once.
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                with workflow_lock.task_operation(self.task):
+                    break
+            except workflow_lock.Busy:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.05)
         self.approve()
 
     def test_codex_hook_and_shallow_launch_require_fresh_matching_ticket(self) -> None:
