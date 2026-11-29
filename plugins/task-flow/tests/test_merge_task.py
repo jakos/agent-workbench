@@ -95,6 +95,11 @@ class MergeFixture(unittest.TestCase):
         )
         environment.start()
         self.addCleanup(environment.stop)
+        # The fixture builds task branches in throwaway worktrees after finish, so the
+        # in-place branch gate (covered by test_phase_gate.py) is out of scope here.
+        branch = patch.object(gate, "require_in_place_branch")
+        branch.start()
+        self.addCleanup(branch.stop)
         (self.root / "gitconfig").write_text(
             "[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n"
             "[core]\n\tautocrlf = false\n",

@@ -54,6 +54,10 @@ Local checks, in fixed order (each is a plain function; every input is an argume
                           (fix: `git commit --allow-empty -m "chore: initial commit"`).
   6. working tree          `git status --porcelain --no-optional-locks` ignoring `.work/`
                           is empty -> PASS; otherwise WARN with the count.
+                          Then one `in-place tasks` row: each .work/<id> with
+                          `worktree: none` in baseline through review-approved needs
+                          task/<id> to exist and be checked out; escalated or blocked
+                          ones only need it to exist. Otherwise WARN; never FAIL.
   7. plugin source         the plugin root in use (Path(__file__).parents[1]) and the
                           version of its .claude-plugin/plugin.json -> PASS. When the
                           project tracks a .claude-plugin/plugin.json whose name is
@@ -277,6 +281,29 @@ plan-risk: low
             encoding="utf-8",
         )
         tasks.append(task)
+    # In-place tasks need task/<id> checked out in a repository with the base branch.
+    for args in (
+        ["init", "-q", "-b", "fixture"],
+        ["commit", "-q", "--allow-empty", "--no-verify", "-m", "fixture"],
+        ["switch", "-q", "-c", "task/allowed"],
+    ):
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=task-flow doctor",
+                "-c",
+                "user.email=doctor@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-C",
+                str(project),
+                *args,
+            ],
+            capture_output=True,
+            check=True,
+            timeout=GIT_TIMEOUT_SECONDS,
+        )
     phase_gate.decide(tasks[0], "approve", home=home)
     phase_gate.decide(tasks[0], "transition", target="baseline", home=home)
     (tasks[0] / "checks-0.md").write_text(
@@ -682,6 +709,60 @@ def check_working_tree(run: Run, project_root: Path) -> Check:
             )
         ],
     )
+
+
+IN_FLIGHT = {"baseline", "implementing", "checking", "reviewing", "review-approved"}
+PARKED = {"escalated", "blocked"}
+
+
+def check_in_place_tasks(run: Run, project_root: Path) -> Check:
+    """In-place tasks (`worktree: none`) work on task/<id> checked out in the root."""
+    work = project_root / ".work"
+    tasks = []
+    for status_file in sorted(work.glob("*/status.md")) if work.is_dir() else []:
+        if status_file.parent.name.startswith("_"):
+            continue
+        try:
+            header = status_file.read_text(encoding="utf-8").split("\n## ")[0]
+        except (OSError, UnicodeDecodeError):
+            continue
+        fields = dict(re.findall(r"(?m)^- ([a-z-]+): (\S.*)$", header))
+        phase = fields.get("phase")
+        if fields.get("worktree") == "none" and phase in IN_FLIGHT | PARKED:
+            tasks.append((status_file.parent.name, phase, fields.get("branch", "")))
+    if not tasks:
+        return Check("in-place tasks", "PASS", "none in flight")
+    head = try_run(
+        run, ["git", "-C", str(project_root), "symbolic-ref", "--quiet", "HEAD"]
+    )
+    checked_out = output_of(head) if head is not None and not head.returncode else ""
+    problems, fixes = [], []
+    for name, phase, branch in tasks:
+        exists = try_run(
+            run,
+            [
+                "git",
+                "-C",
+                str(project_root),
+                "show-ref",
+                "--verify",
+                "--quiet",
+                "refs/heads/" + branch,
+            ],
+        )
+        if exists is None or exists.returncode:
+            problems.append(f"{name} ({phase}): branch {branch} is missing")
+            fixes.append(
+                f"fix: {name}: create {branch} at the commit that holds the task's "
+                f"work (git branch {branch} <commit>), then git switch {branch} "
+                "before resuming; its rounds may have run on the base branch"
+            )
+        elif phase in IN_FLIGHT and checked_out != "refs/heads/" + branch:
+            problems.append(f"{name} ({phase}): {branch} is not checked out")
+            fixes.append(f"fix: {name}: git switch {branch} before resuming the task")
+    if not problems:
+        return Check("in-place tasks", "PASS", f"{len(tasks)} on their task branch")
+    return Check("in-place tasks", "WARN", "; ".join(problems), fixes)
 
 
 # --- checks 7-11: the session and its files ---------------------------------------------
@@ -1609,6 +1690,7 @@ def main(argv: list[str] | None = None) -> int:
     if toplevel is not None:
         checks.append(check_commit(run, project))
         checks.append(check_working_tree(run, project))
+        checks.append(check_in_place_tasks(run, project))
         listed = try_run(run, ["git", "-C", str(project), "ls-files", "-z"])
         if listed is not None and listed.returncode == 0:
             tracked = [
