@@ -25,9 +25,16 @@ Formats are defined in `${CLAUDE_PLUGIN_ROOT}/skills/workflow/SKILL.md`.
 
 The orchestrator owns the header; agents only append under `## Log`.
 
+`frozen` sets aside a task that has not started (`new`, `planned` or `approved`):
+`phase_gate.py transition --task-dir .work/<id> --to frozen --message "<reason>"`.
+`--to new --message "<reason>"` unfreezes it and clears plan approval, because a frozen
+plan may be stale. Autopilot, epics and the task list treat `frozen` as not runnable and
+not failed: it never counts towards wrong direction or pauses an epic, and its
+dependents wait. `autopilot.py stack` refuses a frozen task.
+
 ```markdown
 # Status: <id>
-- phase: new | planned | approved | baseline | implementing | checking | reviewing | review-approved | blocked | escalated | done
+- phase: new | planned | approved | baseline | implementing | checking | reviewing | review-approved | blocked | escalated | done | frozen
 - round: 0
 - base: <branch or commit the task starts from>
 - branch: task/<id>

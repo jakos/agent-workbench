@@ -599,6 +599,23 @@ class LinkTest(Fixture):
         self.assertIn("derived state", err)
 
 
+class FrozenTest(Fixture):
+    def test_frozen_member_is_not_failed_and_dependents_wait(self):
+        self.task("a", "frozen")
+        self.task("b", "approved", plan=True)
+        self.epic(epic_text(rows=(("1", "a", "-"), ("2", "b", "a"))))
+        # Frozen does not pause the epic the way a failure does.
+        self.assertIn("ok: demo — state pending", self.out("validate", ".", "demo"))
+        out = self.out("status", ".", "demo")
+        self.assertIn("a (frozen)", out)
+        self.assertIn("unfreeze", out)
+        self.assertNotIn("retry:", out)
+        # A frozen task may join an epic: it has not started.
+        self.task("c", "frozen")
+        self.out("add", ".", "demo", "--tasks", "c")
+        self.refused("retry", ".", "demo", "a", "--authorized")
+
+
 class StatusReportTest(Fixture):
     def setUp(self):
         super().setUp()

@@ -131,9 +131,11 @@ MULTIPLE_PARENTS_HINT = (
     "an epic task has at most one parent"
 )
 ELIGIBLE_PHASES = ("new", "planned", "approved")
-MEMBER_PHASES = ELIGIBLE_PHASES + (
-    "done",
-)  # a done task may be a member; it never reruns
+# A done task may be a member; it never reruns. A frozen task was set aside before it
+# started: not runnable and not failed, so the epic does not pause and its dependents
+# wait.
+MEMBER_PHASES = ELIGIBLE_PHASES + ("done", "frozen")
+FROZEN_PHASE = "frozen"
 FAILED_PHASES = ("escalated", "blocked")
 IN_PROGRESS_PHASES = (
     "baseline",
@@ -1245,7 +1247,7 @@ def mermaid_diagram(root: Path, epic: Epic) -> str:
 
 
 def blocker_chain(root: Path, epic: Epic, task_id: str) -> str:
-    """The failed tasks this task transitively depends on, nearest first."""
+    """The failed or frozen tasks this task transitively depends on, nearest first."""
     by_id = {row.task_id: row for row in epic.tasks}
     seen: set[str] = set()
     chain: list[str] = []
@@ -1256,7 +1258,7 @@ def blocker_chain(root: Path, epic: Epic, task_id: str) -> str:
             return
         seen.add(row.depends)
         parent = row.depends
-        if status_phase(root, parent) in FAILED_PHASES:
+        if status_phase(root, parent) in (*FAILED_PHASES, FROZEN_PHASE):
             chain.append(f"{parent} ({status_phase(root, parent)})")
         walk(parent)
 
@@ -1276,6 +1278,11 @@ def next_action(root: Path, epic: Epic, task_id: str) -> str:
         )
     if phase in IN_PROGRESS_PHASES:
         return f"resume: /task-flow:task-run {task_id}"
+    if phase == FROZEN_PHASE:
+        return (
+            "frozen; unfreeze with phase_gate.py transition --to new "
+            "--message <reason>; dependents wait"
+        )
     if epic.active_run != "none":
         return f"runs in run {epic.active_run} via /task-flow:task-autopilot {epic.active_run}"
     return f"starts when the epic runs: /task-flow:task-epic run {epic.epic_id}"

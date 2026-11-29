@@ -16,7 +16,8 @@ chat history; everything another role needs is written to `.work/<task-id>/`.
 .work/<task-id>/
   task.md          original request, normalized: Goal, Context, Constraints
   plan.md          planner output, format below
-  status.md        phase, round, base, branch, worktree, approval, history
+  status.md        phase (`frozen`: set aside, not failed), round, base, branch,
+                   worktree, approval, history
   checks-0.md      baseline check results on the untouched base, before round 1
   gates.jsonl      append-only gate decisions when policy is configured; retained at finish
   checks-<n>.md    automated check results for round n (1..3)

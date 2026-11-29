@@ -127,6 +127,9 @@ FAILED = {"escalated", "blocked"}
 IN_PROGRESS = {"baseline", "implementing", "checking", "reviewing", "review-approved"}
 PENDING = {"approved"}
 UNAPPROVED = {"new", "planned"}
+# Set aside by a human before it started: not runnable and not failed. It never counts
+# towards wrong direction; its dependents wait.
+FROZEN = {"frozen"}
 
 
 class Refusal(Exception):
@@ -480,7 +483,9 @@ def load_run(
         if not plan.is_file():
             raise Refusal(f"{task_id} has no plan.md")
         phase = header_fields(sections(read_text(status))[""]).get("phase", "")
-        if phase not in FINISHED_OK | FAILED | IN_PROGRESS | PENDING | UNAPPROVED:
+        if phase not in (
+            FINISHED_OK | FAILED | IN_PROGRESS | PENDING | UNAPPROVED | FROZEN
+        ):
             raise Refusal(f"{task_id} has unrecognised phase {phase!r}")
         plan_text = read_text(plan)
         counts = plan_counts(plan_text)
@@ -498,7 +503,7 @@ def load_run(
             raise Refusal(str(exc)) from exc
         if (
             for_next
-            and phase not in FINISHED_OK | FAILED
+            and phase not in FINISHED_OK | FAILED | FROZEN
             and (routing or task_id in previews)
             and previews.get(task_id) != routing_preview(task_id, routing)
         ):
@@ -649,6 +654,11 @@ def stack(root: str, ids_arg: str, external: bool) -> str:
             )
         if phase in IN_PROGRESS:
             raise Refusal(f"{task_id} has already started (phase {phase})")
+        if phase in FROZEN:
+            raise Refusal(
+                f"{task_id} is frozen; unfreeze it first with "
+                "phase_gate.py transition --to new --message <reason>"
+            )
         if phase not in UNAPPROVED | PENDING:
             raise Refusal(f"{task_id} has unrecognised phase {phase!r}")
         plan = work / task_id / "plan.md"
@@ -894,7 +904,8 @@ def estimate(run: dict) -> str:
         open_tasks = [
             t
             for t in run["tasks"]
-            if t["phase"] not in FINISHED_OK | FAILED and t["id"] not in skipped
+            if t["phase"] not in FINISHED_OK | FAILED | FROZEN
+            and t["id"] not in skipped
         ]
         fits3 = total + sum(t["max"] for t in open_tasks) <= budget
         fits1 = total + sum(t["one_round"] for t in open_tasks) <= budget
@@ -970,7 +981,8 @@ def next_step(run: dict) -> str:
     # human decides from the inbox. Semi and full runs behave alike here.
     # A task back at `new`/`planned` (a policy re-plan waiting for approval) parks too.
     parked = {t["id"] for t in tasks if t["phase"] in FAILED | UNAPPROVED}
-    waiting = set(parked)
+    # A frozen task is neither parked nor failed: no inbox item, but dependents wait.
+    waiting = parked | {t["id"] for t in tasks if t["phase"] in FROZEN}
     runnable: list[dict] = []
     for task in tasks:
         if task["phase"] not in PENDING:

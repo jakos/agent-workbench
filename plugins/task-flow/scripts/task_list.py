@@ -12,7 +12,7 @@ timestamp first, task id):
 - group 0, waiting on the user: planned, blocked, escalated
 - group 1, in progress: approved, baseline, implementing, checking, reviewing,
   review-approved
-- group 2, not started: new
+- group 2, not started: new, frozen (set aside; never runnable until unfrozen)
 - group 3, unrecognised: missing or unknown phase
 - group 4, finished: done
 
@@ -40,6 +40,7 @@ GROUPS = {
     "reviewing": 1,
     "review-approved": 1,
     "new": 2,
+    "frozen": 2,
     "done": 4,
 }
 UNRECOGNISED = 3
