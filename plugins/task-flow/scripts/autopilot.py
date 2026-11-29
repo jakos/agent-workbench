@@ -686,11 +686,59 @@ def stack(root: str, ids_arg: str, external: bool) -> str:
     return "\n".join(rows)
 
 
+def merged_into(work: Path, task_id: str) -> str | None:
+    """The branch the gate last recorded `task/<task_id>` as merged into, or None.
+
+    Reads the allowed `merge` events of `.work/<task_id>/gates.jsonl` through the
+    gate's strict parser; the gate checked the Git ancestry when it recorded each
+    one. A missing, damaged or forged log counts as not merged, so it can only keep
+    the stacked base.
+    """
+    import phase_gate
+
+    try:
+        entries = phase_gate.log_entries(Path(work) / task_id)
+    except (phase_gate.Refusal, OSError, UnicodeError, ValueError):
+        return None
+    into = None
+    for event in entries:
+        if event["allowed"] and event["action"] == "merge" and "merge" in event:
+            into = event["merge"]["into"]
+    return into
+
+
+def merge_target(work: Path, base: str) -> tuple[str, str | None]:
+    """The branch a task with recorded `base:` merges into, and a parent still unmerged.
+
+    A base `task/<parent>` (an existing task) follows the parent's recorded merge, so a
+    stacked task lands where its parent did; `(base, parent)` while it is unmerged.
+    """
+    seen = set()
+    while (match := re.fullmatch(r"task/([a-z0-9][a-z0-9-]*)", base)) and (
+        Path(work) / match[1]
+    ).is_dir():
+        if base in seen:
+            raise ValueError("recorded merges form a cycle")
+        seen.add(base)
+        into = merged_into(work, match[1])
+        if into is None:
+            return base, match[1]
+        base = into
+    return base, None
+
+
+def landed(work: Path, task_id: str, base: str | None) -> str:
+    """`base` when `task/<task_id>` was recorded as merged into it, else the branch."""
+    return base if base and merged_into(work, task_id) == base else f"task/{task_id}"
+
+
 def base_line(run_dir_arg: str, task_id: str) -> str:
     """`task/<id>` of the last done row, the run's base when nothing is done.
 
     For a `source: epic` run: the epic's `base` for a root row, and `task/<parent>` for
     a row whose single parent is done — irrespective of unrelated completed rows.
+    A `task/<id>` the gate recorded as merged into that base (merge_task.py) gives the
+    base itself, so the next task starts from the updated base branch.
     """
     run = load_run(run_dir_arg, for_next=False)
     task = next((t for t in run["tasks"] if t["id"] == task_id), None)
@@ -712,14 +760,14 @@ def base_line(run_dir_arg: str, task_id: str) -> str:
                     f"parent {parent} of {task_id} is not done "
                     f"(phase {parent_row['phase']})"
                 )
-            return f"task/{parent}"
+            return landed(work, parent, run["epic_base"])
         assert run["epic_base"] is not None
         return run["epic_base"]
     last_done = None
     for row in run["tasks"]:
         if row["phase"] in FINISHED_OK:
             last_done = row["id"]
-    return f"task/{last_done}" if last_done is not None else run["base"]
+    return landed(work, last_done, run["base"]) if last_done else run["base"]
 
 
 def spent(run: dict) -> tuple[int, bool]:

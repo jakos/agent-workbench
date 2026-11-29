@@ -84,7 +84,8 @@ Local checks, in fixed order (each is a plain function; every input is an argume
                           with its message (file and key path) and the template as the
                           fix. Checks 14-15 do not run then.
  13. policy.toml           policy.load(project, home) -> PASS absent (legacy) or preset
-                          and per-key sources from policy.table; ConfigError -> FAIL
+                          and per-key sources from policy.table, led by whether
+                          merge_task.py merges (off, asks, active); ConfigError -> FAIL
                           with exact error and template fix; conflicting Finish push/pr
                           -> WARN "policy wins over .claude/task-flow.md -> Finish".
  14. roles                 one PASS row listing models.resolve_roles().
@@ -909,12 +910,36 @@ def check_models(project_root: Path) -> tuple[Check, dict | None, dict | None]:
     return (Check("models.toml", "PASS", detail), profiles, roles)
 
 
+MERGE_STATE = {
+    "auto": "merge: active for every approved task (auto, fast-forward only)",
+    "auto-low-risk": "merge: active for risk: low reviews (auto-low-risk, "
+    "fast-forward only)",
+    "ask": "merge: asks (ask)",
+}
+
+
 def check_policy(project_root: Path, home: Path) -> Check:
     try:
         loaded = policy.load(project_root, home)
         if loaded["mode"] == "legacy":
-            return Check("policy.toml", "PASS", "absent: legacy behaviour (supervised)")
-        detail = policy.table(loaded)
+            return Check(
+                "policy.toml",
+                "PASS",
+                "absent: legacy behaviour (supervised); merge: off",
+            )
+        if not any(item["source"] == "project" for item in loaded["files"]):
+            merge = "merge: off (no project policy file)"
+        elif loaded["publish"]["enabled"]:
+            merge = "merge: off (publication delivers through pull requests)"
+        else:
+            merge = MERGE_STATE[loaded["values"]["merge"]]
+        if merge.startswith(("merge: active", "merge: asks")):
+            merge += (
+                "; a base that tracks a remote is fast-forwarded too (merge_with_remote)"
+                if loaded["values"]["merge_with_remote"]
+                else "; a base that tracks a remote is skipped"
+            )
+        detail = merge + "; " + policy.table(loaded)
         finish = policy.finish_settings(project_root)
         if any(
             finish[key] != loaded["values"][key]

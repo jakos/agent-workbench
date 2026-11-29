@@ -149,6 +149,7 @@ no_progress_stop = true
 push = "ask"
 pr = "ask"
 merge = "auto"
+merge_with_remote = true
 release = "auto"
 isolation_required = true
 budget_tokens = 100
@@ -172,6 +173,7 @@ mode = "full"
                 "push": "ask",
                 "pr": "ask",
                 "merge": "auto",
+                "merge_with_remote": True,
                 "release": "auto",
                 "isolation_required": True,
                 "budget_tokens": 100,
@@ -408,6 +410,46 @@ mode = "full"
                 self.assertEqual(result["allowed"], rating == "low")
                 shared.assert_called_once_with(text)
         self.assertFalse(policy.decide("merge", self.load(), self.project)["allowed"])
+
+    def test_merge_with_remote_is_a_project_only_boolean(self) -> None:
+        self.assertIs(self.load()["values"]["merge_with_remote"], False)
+        for preset in policy.PRESETS.values():
+            self.assertNotIn("merge_with_remote", preset)
+        for bad in ('"true"', "1", "[]"):
+            with self.subTest(value=bad):
+                self.write(f"merge_with_remote = {bad}")
+                with self.assertRaisesRegex(policy.ConfigError, "merge_with_remote"):
+                    self.load()
+        self.write('preset = "autonomous"\nmerge_with_remote = true')
+        loaded = self.load()
+        self.assertIs(loaded["values"]["merge_with_remote"], True)
+        self.assertEqual(loaded["sources"]["merge_with_remote"], "project")
+        self.assertIn("merge_with_remote = true [project]", policy.table(loaded))
+        (self.project / policy.CONFIG).unlink()
+        self.write("merge_with_remote = true", user=True)
+        with self.assertRaisesRegex(policy.ConfigError, "project-only"):
+            self.load()
+
+    def test_merge_settings_and_legacy_never_merge(self) -> None:
+        (self.task / "status.md").write_text("- round: 1\n", encoding="utf-8")
+        (self.task / "review-1.md").write_text(
+            "# Review\n## Human attention\nrisk: low\nwhy: Fixture\n- none\n## Verdict: APPROVED\n",
+            encoding="utf-8",
+        )
+        # No policy file: Finish has no merge key, so merge is never automatic.
+        finish = self.project / ".claude" / "task-flow.md"
+        finish.parent.mkdir(parents=True, exist_ok=True)
+        finish.write_text("## Finish\n- push: yes\n- pr: yes\n", encoding="utf-8")
+        legacy = policy.decide("merge", self.load(), self.project, task_dir=self.task)
+        self.assertEqual(self.load()["mode"], "legacy")
+        self.assertFalse(legacy["allowed"])
+        for setting, allowed in (("ask", False), ("auto", True)):
+            with self.subTest(setting=setting):
+                self.write(f'merge = "{setting}"')
+                result = policy.decide(
+                    "merge", self.load(), self.project, task_dir=self.task
+                )
+                self.assertEqual((result["allowed"], result["risk"]), (allowed, None))
 
     def test_invalid_status_never_uses_a_stale_low_review(self) -> None:
         self.write('merge = "auto-low-risk"')

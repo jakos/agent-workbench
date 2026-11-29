@@ -1027,14 +1027,39 @@ class PolicyDiagnosticsTest(DoctorTest):
     def test_absent_and_valid(self) -> None:
         row = doctor.check_policy(self.repo, self.home)
         self.assertEqual(row.result, "PASS")
-        self.assertEqual(row.detail, "absent: legacy behaviour (supervised)")
+        self.assertEqual(
+            row.detail, "absent: legacy behaviour (supervised); merge: off"
+        )
         self.write(".claude/task-flow.policy.toml", 'preset = "gated"')
         row = doctor.check_policy(self.repo, self.home)
         self.assertEqual(row.result, "PASS")
         self.assertIn("gated", row.detail)
+        self.assertTrue(row.detail.startswith("merge: asks (ask); "))
         self.assertIn("[preset:gated]", row.detail)
         self.write(".claude/task-flow.policy.toml", 'push = "ask"')
         self.assertIn("[project]", doctor.check_policy(self.repo, self.home).detail)
+        for setting, state in (
+            ("auto", "merge: active for every approved task"),
+            ("auto-low-risk", "merge: active for risk: low reviews"),
+        ):
+            self.write(".claude/task-flow.policy.toml", f'merge = "{setting}"')
+            row = doctor.check_policy(self.repo, self.home)
+            self.assertTrue(row.detail.startswith(state), row.detail)
+            self.assertIn("a base that tracks a remote is skipped", row.detail)
+        self.write(
+            ".claude/task-flow.policy.toml", 'merge = "auto"\nmerge_with_remote = true'
+        )
+        row = doctor.check_policy(self.repo, self.home)
+        self.assertIn("fast-forwarded too (merge_with_remote)", row.detail)
+        self.assertIn("merge_with_remote = true [project]", row.detail)
+        (self.repo / ".claude" / "task-flow.policy.toml").unlink()
+        user_policy = self.home / ".claude" / "task-flow.policy.toml"
+        user_policy.parent.mkdir(parents=True, exist_ok=True)
+        user_policy.write_text('merge = "auto"\n', encoding="utf-8")
+        row = doctor.check_policy(self.repo, self.home)
+        self.assertTrue(
+            row.detail.startswith("merge: off (no project policy file)"), row.detail
+        )
 
     def test_invalid_and_conflicts(self) -> None:
         self.write(".claude/task-flow.policy.toml", "max_rounds = 4")

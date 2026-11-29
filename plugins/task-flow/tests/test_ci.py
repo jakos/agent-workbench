@@ -111,7 +111,7 @@ class RealRepoListTest(unittest.TestCase):
         gate = verify.gate_argvs(ROOT)
         self.assertEqual(verify.parity_problems(checks, gate), [])
         self.assertEqual(verify.test_guard_problems(checks, ROOT), [])
-        self.assertEqual(len(checks), 28)
+        self.assertEqual(len(checks), 29)
         listed = verify.listed_tests(checks)
         inherited = [
             "autopilot",
@@ -137,6 +137,7 @@ class RealRepoListTest(unittest.TestCase):
             "risk",
             "policy",
             "phase_gate",
+            "merge_task",
             "publish_task",
             "sandbox",
         ]

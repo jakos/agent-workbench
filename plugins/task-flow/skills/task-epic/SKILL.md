@@ -63,7 +63,7 @@ explicit `--authorized` — resets the task's `status.md` (phase `approved`, rou
 `/task-flow:task-run <task-id>` starts a new attempt at round 1; the 3-round cap and
 no-progress rule apply per authorized attempt. `--auto` never grants the reset. Without
 `--authorized` the retry refuses and changes nothing. Epics grant no new permissions: no
-push, PR, merge, deploy or worktree removal, and delivery preferences stay intent until
-`agent-pr-path` merges.
+push, PR, deploy or worktree removal (a member merges only as policy allows in finish),
+and delivery preferences stay intent until `agent-pr-path` merges.
 
 Resolve configured backlog execution as in orchestration Decompose, including repository gathering and goal-only epic decomposition. Claude defaults and approval gates stay unchanged. Persist budget-scope (default claude); resume retains it. External artifacts must validate before phase advancement.

@@ -101,9 +101,9 @@ bytes unchanged):
 - `state` is derived: `completed` when every member is `done`, `active` while the linked
   run is running, `paused` when the linked run is paused or stopped or a member failed,
   else `pending`; adding a task to a completed epic reopens it as `pending`.
-- `delivery` is intent only until `agent-pr-path` merges: epics never push, open PRs,
-  merge or make an aggregate integration commit; a branched forest reports all delivery
-  branches.
+- `delivery` is intent only until `agent-pr-path` merges: epics never push, open PRs
+  or make an aggregate integration commit (members merge only through finish's
+  policy-gated fast-forward); a branched forest reports all delivery branches.
 - `new`/`add`/`remove` mutate membership only while the epic is idle (active execution
   freezes membership); a started task is never removed and no dangling edge is left.
   While a run is linked, an idle `add`/`remove` — or `epics.py sync-run` after a hand edit

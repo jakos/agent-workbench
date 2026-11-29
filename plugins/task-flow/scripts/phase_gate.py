@@ -355,7 +355,12 @@ def parse_log(raw: bytes, task_id: str) -> list[dict]:
         if (
             not isinstance(event, dict)
             or set(event)
-            not in (required, required | {"rebase"}, required | {"authorization"})
+            not in (
+                required,
+                required | {"rebase"},
+                required | {"authorization"},
+                required | {"merge"},
+            )
             or event["schema"] != SCHEMA
             or event["task"] != task_id
             or type(event["allowed"]) is not bool
@@ -411,6 +416,23 @@ def parse_log(raw: bytes, task_id: str) -> list[dict]:
                 )
             ):
                 raise Refusal("invalid authorization reference")
+        if "merge" in event:
+            merged = event["merge"]
+            if (
+                not isinstance(merged, dict)
+                or set(merged) != {"schema", "commit", "into"}
+                or merged["schema"] != "merge/1"
+                or event["action"] != "merge"
+                or not event["allowed"]
+                or event["source"] not in ("user", "policy")
+                or event["after"] != event["before"]
+                or not isinstance(merged["commit"], str)
+                or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", merged["commit"])
+                or not isinstance(merged["into"], str)
+                or not merged["into"]
+                or any(c.isspace() for c in merged["into"])
+            ):
+                raise Refusal("invalid merge evidence")
         if "rebase" in event:
             link = event["rebase"]
             keys = {
@@ -1188,6 +1210,41 @@ def finish_commit(task: Path, message: Path) -> str:
     return git_output(worktree, "commit", "-F", str(message.resolve()))
 
 
+def merged_evidence(
+    task: Path, branch: str, commit: str | None, into: str | None
+) -> dict:
+    """Check that `into` contains the task branch tip `commit`, using exact local refs."""
+    if not isinstance(commit, str) or not re.fullmatch(
+        r"[0-9a-f]{40}|[0-9a-f]{64}", commit
+    ):
+        raise Refusal("merge record requires the full merged commit id")
+    if not into or not local_branch(task, into) or not local_branch(task, branch):
+        raise Refusal("merge record requires existing local task and base branches")
+    project = task.parent.parent
+    tip = git_output(
+        project, "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}"
+    )
+    if tip != commit:
+        raise Refusal("merged commit is not the task branch tip")
+    result = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(project),
+            "merge-base",
+            "--is-ancestor",
+            commit,
+            f"refs/heads/{into}",
+        ],
+        capture_output=True,
+        check=False,
+        timeout=45,
+    )
+    if result.returncode:
+        raise Refusal(f"{into} does not contain the task branch tip")
+    return {"schema": "merge/1", "commit": commit, "into": into}
+
+
 def rebase_history(event: dict) -> str:
     link = event["rebase"]
     return f"- {event['time']} rebase — {link['old_base']} → {link['new_base']}; phase gate"
@@ -1608,6 +1665,48 @@ def decide(
                     result_text = (
                         text + ("" if text.endswith("\n") else "\n") + message + "\n"
                     )
+                elif action in ("merge-check", "merge"):
+                    # merge_task.py asks `merge-check` before Git moves and `merge`
+                    # after; `merge` also checks the Git state, so a forged request
+                    # cannot record a merge that did not happen. The phase does not
+                    # change.
+                    import autopilot
+
+                    authorize(entries, event, loaded, task)
+                    event["source"] = source
+                    if source not in ("user", "policy"):
+                        raise Refusal("merge source must be user or policy")
+                    if (
+                        state["phase"] not in ("review-approved", "done")
+                        or state["last-verdict"] != "APPROVED"
+                        or state["round"] < 1
+                        or review(task, state["round"], plan, commands)[0] != "APPROVED"
+                    ):
+                        raise Refusal("merge requires a finished, APPROVED task")
+                    if not any(
+                        e["allowed"]
+                        and e["action"] == "finish"
+                        and e["attempt"] == event["attempt"]
+                        and e["plan"] == event["plan"]
+                        for e in entries
+                    ):
+                        raise Refusal("merge requires the recorded finish")
+                    try:
+                        into, waiting = autopilot.merge_target(
+                            task.parent, state["base"]
+                        )
+                    except ValueError as exc:
+                        raise Refusal(str(exc)) from exc
+                    if waiting is not None or base != into:
+                        raise Refusal("merge target is not the task's resolved base")
+                    if action == "merge":
+                        event["merge"] = merged_evidence(
+                            task, state["branch"], message, base
+                        )
+                        result_text = history_line(
+                            text,
+                            f"merged — {message[:12]} into {base}; source {source}",
+                        )
                 elif action == "dispatch":
                     authorize(entries, event, loaded, task)
                     event["run"] = run_context(task, entries)
@@ -1686,6 +1785,7 @@ def decide(
                 event.update(allowed=True, reason="allowed")
             except (ValueError, OSError) as exc:
                 event.pop("rebase", None)
+                event.pop("merge", None)
                 event["reason"] = str(exc)
                 event["after"] = event["before"]
                 policy_grant = None
@@ -1705,6 +1805,8 @@ def decide(
                 inbox.resolve_quietly(task.parent, task.name, "approve", "blocked")
             elif action == "grant":
                 inbox.resolve_quietly(task.parent, task.name, "grant")
+            elif action == "merge":
+                inbox.resolve_quietly(task.parent, task.name, "merge")
             if policy_grant is not None:
                 inbox.resolve_quietly(task.parent, task.name, "grant")
             # The log parsed and the header matched it: any recover item is settled.

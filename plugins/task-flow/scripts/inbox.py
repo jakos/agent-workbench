@@ -7,7 +7,7 @@
 One Markdown file per open item, `.work/_inbox/<task>-<kind>.md`, with the fields
 task, kind, when (first opened), updated, the exact command for the human to type,
 a one-paragraph Why and an Evidence list of paths. Kinds: approve, grant, blocked,
-retry, release, recover, question.
+retry, release, recover, merge, question.
 
 Subcommands (run from the repository root, or pass `--root`):
 
@@ -18,7 +18,7 @@ Subcommands (run from the repository root, or pass `--root`):
   there are none.
 - `resolve --task <id> --kind <kind>`: move the open item to `.work/_inbox/resolved/`
   (prints `resolved` or `not open`). The gate calls this itself when the matching
-  event lands (approval, grant, re-plan, retry, recovery).
+  event lands (approval, grant, re-plan, retry, recovery, recorded merge).
 
 The inbox only collects the commands in one place. It grants nothing: every
 authority still needs its own typed command. Stdlib only, started by
@@ -33,7 +33,16 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-KINDS = ("approve", "grant", "blocked", "retry", "release", "recover", "question")
+KINDS = (
+    "approve",
+    "grant",
+    "blocked",
+    "retry",
+    "release",
+    "recover",
+    "merge",
+    "question",
+)
 IDENTITY = re.compile(r"[a-z0-9][a-z0-9-]*")
 FIELDS = ("task", "kind", "when", "updated", "command")
 
