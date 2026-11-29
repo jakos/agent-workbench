@@ -1071,12 +1071,55 @@ class PhaseGateTest(GateFixture):
                 with self.subTest(phase=phase, target=target):
                     self.set_state(
                         phase,
-                        0 if phase in ("new", "planned", "approved", "baseline") else 1,
+                        0
+                        if phase in ("new", "planned", "approved", "baseline", "frozen")
+                        else 1,
                     )
                     before = (self.task / "status.md").read_bytes()
                     with self.assertRaises(gate.Refusal):
-                        self.call("transition", target=target)
+                        self.call("transition", target=target, message="reason")
                     self.assertEqual((self.task / "status.md").read_bytes(), before)
+
+    def test_freeze_and_unfreeze_a_task_that_has_not_started(self) -> None:
+        # From approved: the approval is kept while frozen, cleared on unfreeze.
+        self.approve()
+        with self.assertRaisesRegex(gate.Refusal, "--message"):
+            self.call("transition", target="frozen")
+        self.call("transition", target="frozen", message="waiting on upstream")
+        text, fields = gate.status(self.task)
+        self.assertEqual(fields["phase"], "frozen")
+        self.assertIn("frozen: waiting on upstream", text)
+        for target in ("baseline", "implementing", "planned", "approved"):
+            with self.subTest(target=target), self.assertRaises(gate.Refusal):
+                self.call("transition", target=target, message="x", number=1)
+        with self.assertRaisesRegex(gate.Refusal, "--message"):
+            self.call("transition", target="new")
+        self.call("transition", target="new", message="upstream landed")
+        text, fields = gate.status(self.task)
+        self.assertEqual((fields["phase"], fields["plan-approved"]), ("new", "no"))
+        self.assertIn("unfrozen: upstream landed", text)
+        # The cleared approval matches the log: the next decision is not tampering,
+        # and the old plan approval no longer authorizes work.
+        with self.assertRaisesRegex(gate.Refusal, "approval"):
+            self.call("baseline", number=0)
+        logged = [
+            (e["before"]["phase"], e["after"]["phase"])
+            for e in gate.log_entries(self.task)
+            if e["allowed"] and e["action"] == "transition"
+        ]
+        self.assertIn(("approved", "frozen"), logged)
+        self.assertIn(("frozen", "new"), logged)
+
+    def test_freeze_a_new_task_without_a_plan(self) -> None:
+        (self.task / "plan.md").unlink()
+        (self.task / "status.md").unlink()
+        gate.initialize(self.task, "main", home=self.home)
+        self.call("transition", target="frozen", message="parked by hand")
+        self.assertEqual(gate.status(self.task)[1]["phase"], "frozen")
+        self.call("transition", target="new", message="resumed")
+        self.assertEqual(gate.status(self.task)[1]["phase"], "new")
+        for phase in ("baseline", "implementing", "done"):
+            self.assertNotIn("frozen", gate.EDGES[phase])
 
     def test_status_malformed_duplicate_missing_identity(self) -> None:
         original = (self.task / "status.md").read_text(encoding="utf-8")

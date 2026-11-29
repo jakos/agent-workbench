@@ -39,11 +39,12 @@ PHASES = {
     "blocked",
     "escalated",
     "done",
+    "frozen",
 }
 EDGES = {
-    "new": {"planned"},
-    "planned": {"approved", "blocked"},
-    "approved": {"baseline"},
+    "new": {"planned", "frozen"},
+    "planned": {"approved", "blocked", "frozen"},
+    "approved": {"baseline", "frozen"},
     "baseline": {"implementing"},
     "implementing": {"checking", "blocked"},
     "checking": {"reviewing"},
@@ -52,6 +53,9 @@ EDGES = {
     "blocked": set(),
     "escalated": {"implementing"},
     "done": set(),
+    # A task that has not started can be set aside; unfreezing clears plan approval,
+    # because a frozen plan may be stale.
+    "frozen": {"new"},
 }
 FIELDS = {
     "phase",
@@ -113,7 +117,7 @@ def status(task: Path) -> tuple[str, dict]:
         raise Refusal("invalid status approval")
     fields["round"] = int(fields["round"])
     if (
-        fields["phase"] in ("new", "planned", "approved", "baseline")
+        fields["phase"] in ("new", "planned", "approved", "baseline", "frozen")
         and fields["round"] != 0
     ) or (
         fields["phase"]
@@ -245,7 +249,9 @@ def resolved_attempt(
 ) -> str:
     """Resolve raw identity through validated links, without reading the log again."""
     raw = attempt(text, fields, task)
-    plan = digest(read(task / "plan.md").encode("utf-8"))
+    # A `new` task may have no plan yet (freezing it is allowed); no link matches.
+    path = task / "plan.md"
+    plan = digest(read(path).encode("utf-8") if path.exists() else b"")
     links = [e for e in entries if e.get("rebase") and e["plan"] == plan]
     seen = set()
     for event in reversed(links):
@@ -835,7 +841,11 @@ def recorded_header(entries: list[dict], attempt_hash: str) -> dict:
             )
         if entry["action"] == "approve":
             expected["plan-approved"] = f"yes ({entry['source']}, "
-        elif entry["action"] == "replan":
+        elif entry["action"] == "replan" or (
+            entry["action"] == "transition"
+            and entry["before"] == {"phase": "frozen", "round": 0}
+            and entry["after"] == {"phase": "new", "round": 0}
+        ):
             expected["plan-approved"] = "no"
     return expected
 
@@ -1371,10 +1381,23 @@ def decide(
                     pending_base=base if action == "rebase" else None,
                 )
                 tampered(task, text, state, entries, event["attempt"])
-                plan = read(task / "plan.md")
+                # Freezing and unfreezing a task that has not started need no plan:
+                # a `new` task has none, and a frozen plan may be stale or blocked.
+                freezing = action == "transition" and "frozen" in (
+                    target,
+                    state["phase"],
+                )
+                if freezing and not (task / "plan.md").exists():
+                    plan = ""
+                else:
+                    plan = read(task / "plan.md")
                 event["plan"] = digest(plan.encode("utf-8"))
                 validated = role_contracts.validate_plan(plan)
-                if action != "replan" and (not validated.ok or validated.blocked):
+                if (
+                    action != "replan"
+                    and not freezing
+                    and (not validated.ok or validated.blocked)
+                ):
                     raise Refusal("invalid or blocked plan")
                 commands = validated.commands
                 if source not in ("user", "policy", "--auto"):
@@ -1533,6 +1556,14 @@ def decide(
                             task, new_round, plan, commands, limit
                         ) in ("round cap", "no progress"):
                             raise Refusal("escalation requires a mandatory stop")
+                    elif target == "frozen" or state["phase"] == "frozen":
+                        if target != state["phase"] and (
+                            not message or "\n" in message or "\r" in message
+                        ):
+                            raise Refusal(
+                                f"{'freeze' if target == 'frozen' else 'unfreeze'} "
+                                "requires --message with one reason line"
+                            )
                     elif target == "blocked":
                         if not re.search(
                             r"^BLOCKED: \S", current_log(text), re.MULTILINE
@@ -1544,6 +1575,18 @@ def decide(
                         raise Refusal("round changes only when implementation starts")
                     event["after"] = {"phase": target, "round": new_round}
                     result_text = replace_status(text, state, target, new_round)
+                    if state["phase"] == "frozen" and target == "new":
+                        result_text = result_text.replace(
+                            f"- plan-approved: {state['plan-approved']}\n",
+                            "- plan-approved: no\n",
+                            1,
+                        )
+                    if target != state["phase"] and "frozen" in (
+                        target,
+                        state["phase"],
+                    ):
+                        verb = "frozen" if target == "frozen" else "unfrozen"
+                        result_text = history_line(result_text, f"{verb}: {message}")
                     if worktree is not None:
                         if (
                             state["round"] != 0

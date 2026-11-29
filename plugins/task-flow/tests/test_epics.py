@@ -591,12 +591,103 @@ class LinkTest(Fixture):
         self.assertEqual(first, second)
         self.assertEqual(self.epic_bytes(), before)
 
+    def test_validate_reports_every_error_in_one_run(self):
+        self.task("c")
+        self.epic(
+            epic_text(
+                delivery="sometimes",
+                rows=(("1", "a", "-"), ("2", "b", "a, c"), ("3", "c", "ghost")),
+                history=(
+                    "- 2020-01-05T00:00:00Z created — fixture",
+                    "- 2020-01-06T00:00:00 edited — no zone",
+                ),
+            )
+        )
+        before = self.epic_bytes()
+        lines = self.refused("validate", ".", "demo").splitlines()
+        self.assertEqual(len(lines), 4, lines)
+        self.assertTrue(all(line.startswith("epics.py: ") for line in lines))
+        text = "\n".join(lines)
+        for needle in ("delivery must be", "at most one", "'ghost'", "needs a zone"):
+            self.assertIn(needle, text)
+        self.assertEqual(self.epic_bytes(), before)
+        # Other commands still stop at the first error.
+        self.assertEqual(len(self.refused("status", ".", "demo").splitlines()), 1)
+
     def test_validate_ok_and_stale_state(self):
         out = self.out("validate", ".", "demo")
         self.assertIn("ok: demo", out)
         self.epic(epic_text(state="active"))
         err = self.refused("validate", ".", "demo")
         self.assertIn("derived state", err)
+
+
+class HandEditTest(Fixture):
+    def test_state_done_is_read_as_completed_and_rewritten(self):
+        self.task("a", "done")
+        self.task("b", "done")
+        self.epic(epic_text(state="done"))
+        self.assertIn("state completed", self.out("validate", ".", "demo"))
+        self.task("c")
+        self.out("add", ".", "demo", "--tasks", "c")
+        self.assertIn(b"- state: pending\n", self.epic_bytes())
+        self.assertNotIn(b"- state: done\n", self.epic_bytes())
+
+    def test_dependency_outside_the_epic(self):
+        self.task("a")
+        self.task("other", "done")
+        self.task("open-elsewhere", "approved", plan=True)
+        # A done task outside the epic is already satisfied: the row is a root.
+        self.epic(epic_text(rows=(("1", "a", "other"),)))
+        self.assertIn("ok: demo", self.out("validate", ".", "demo"))
+        epic = epics.load_epic(self.root, "demo")
+        self.assertIsNone(epic.row_of("a").depends)
+        self.assertIsNone(
+            epics.load_epic(self.root, "demo", check_tasks=False).row_of("a").depends
+        )
+        refusals = {
+            "open-elsewhere": "not done",
+            "ghost": "nor a known task",
+        }
+        for parent, needle in refusals.items():
+            with self.subTest(parent=parent):
+                self.epic(epic_text(rows=(("1", "a", parent),)))
+                self.assertIn(needle, self.refused("validate", ".", "demo"))
+        # Forward, cyclic and two-parent dependencies and a zoneless History stay refused.
+        self.task("b")
+        for rows, history, needle in (
+            ((("1", "a", "b"), ("2", "b", "-")), None, "not an earlier row"),
+            ((("1", "a", "b"), ("2", "b", "a")), None, "not an earlier row"),
+            ((("1", "a", "-"), ("2", "b", "a, other")), None, "at most one"),
+            (
+                (("1", "a", "-"),),
+                ("- 2020-01-05T00:00:00 created — fixture",),
+                "needs a zone",
+            ),
+        ):
+            with self.subTest(rows=rows):
+                kwargs = {"rows": rows}
+                if history:
+                    kwargs["history"] = history
+                self.epic(epic_text(**kwargs))
+                self.assertIn(needle, self.refused("validate", ".", "demo"))
+
+
+class FrozenTest(Fixture):
+    def test_frozen_member_is_not_failed_and_dependents_wait(self):
+        self.task("a", "frozen")
+        self.task("b", "approved", plan=True)
+        self.epic(epic_text(rows=(("1", "a", "-"), ("2", "b", "a"))))
+        # Frozen does not pause the epic the way a failure does.
+        self.assertIn("ok: demo — state pending", self.out("validate", ".", "demo"))
+        out = self.out("status", ".", "demo")
+        self.assertIn("a (frozen)", out)
+        self.assertIn("unfreeze", out)
+        self.assertNotIn("retry:", out)
+        # A frozen task may join an epic: it has not started.
+        self.task("c", "frozen")
+        self.out("add", ".", "demo", "--tasks", "c")
+        self.refused("retry", ".", "demo", "a", "--authorized")
 
 
 class StatusReportTest(Fixture):

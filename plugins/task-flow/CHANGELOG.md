@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.20.1 - 2026-11-29
+
+### Features
+
+- feat(task-flow): freeze and unfreeze a task that has not started (6c8552c)
+
+### Fixes
+
+- fix(task-flow): let read-only commands name the witness folder (bdacb55)
+
+- fix(task-flow): epics.py validate reports every error in one run (ca5d6fd)
+
+- fix(task-flow): accept common hand edits in epic.md (9f8b2ef)
+
+### Other
+
+- docs: describe task-flow 0.20.1 in `docs/task-flow-0.20.1.md`
+
 ## 0.20.0 - 2026-11-28
 
 ### Breaking changes

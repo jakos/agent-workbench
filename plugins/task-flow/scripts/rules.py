@@ -240,6 +240,24 @@ HOME_PREFIX = re.compile(
 )
 
 
+# The whole shell word an output redirect writes to: `>`, `>>`, `>|`, `2>`, `&>`, `*>`
+# (PowerShell), `>& file`. A target `&1` or `&-` duplicates or closes a descriptor.
+REDIRECT_TARGET = re.compile(
+    r"(?:\d+|&|\*)?>>?\|?\s*(?:&(?![\d-])\s*)?(&[\d-]+|[^\s;&|<>()]*)"
+)
+# Targets that write nothing.
+REDIRECT_SINKS = {"/dev/null", "$null", "nul"}
+# A plain literal path: no quotes, variables, substitution, globs or `%VAR%`.
+LITERAL_TARGET = re.compile(r"[\w./:\\~+-]+")
+# Commands that make a literal relative target mean something else: a directory change
+# or a variable assignment.
+INDIRECTION = re.compile(
+    r"\b(?:cd|pushd|chdir|set-location|push-location|sl|set-variable|new-variable)\b"
+    r"|(?:^|[\s;&|(])\$?[A-Za-z_][\w:{}]*\s*=",
+    re.IGNORECASE,
+)
+
+
 def _witness_roots() -> list[str]:
     """Normalized spellings of the witness root: as configured and as resolved."""
     root = approval_witness.root()
@@ -343,7 +361,9 @@ def witness_command(command: str, cwd: str | Path | None = None) -> str | None:
     Read commands and the bare gate consumer remain available. A mutating command is
     refused when its text names the witness storage, when one of its operands resolves
     into the witness root or onto one of its near ancestors (`~/.claude`,
-    `~/.claude/task-flow`), or when it runs with its working directory there. Operands
+    `~/.claude/task-flow`), or when it runs with its working directory there. A shell
+    redirect counts as a mutation of its target only, so a read such as
+    `ls <root> 2>&1` is allowed and `echo x > <root>/a.json` is not. Operands
     in a repository never resolve there, so ordinary commands on `.`, `.work` or a
     glob are not refused.
     """
@@ -376,10 +396,38 @@ def _witness_command(command: str, cwd: str | Path | None) -> str | None:
         # The consumer CLI derives the root from these variables; a model-set value
         # would point it at a directory the model wrote.
         return "model tools cannot redirect authorization witness storage"
-    mutates = re.search(
+    # A redirect to a descriptor or a null sink writes nothing, and one to a plain
+    # literal path outside the storage writes only that file: `ls <root> 2>&1` and
+    # `ls <root> > out.txt` are reads. Any other redirect target (quoted, a variable,
+    # a substitution, a glob, or a relative path after `cd` or an assignment) counts
+    # as a mutation, so the text, working-directory and operand checks below apply.
+    redirect_mutates = False
+    # A literal target is trusted only in one simple command: another command on the
+    # same line (`;`, `&`, `|`, a newline or a line continuation) could first make
+    # it an alias of the storage (a symlink, junction, hard link or mapped drive).
+    # The shell opens a redirect before its own program runs.
+    compound = re.search(r"[;&|\n\r]", REDIRECT_TARGET.sub(" ", command.strip()))
+    indirect = compound or INDIRECTION.search(command)
+    for target in REDIRECT_TARGET.findall(command):
+        if re.fullmatch(r"&[\d-]+", target) or target.casefold() in REDIRECT_SINKS:
+            continue
+        if not LITERAL_TARGET.fullmatch(target):
+            redirect_mutates = True
+            continue
+        # A relative target written from inside the root or an ancestor stays there.
+        relative = not (Path(target).is_absolute() or HOME_PREFIX.match(target))
+        if (
+            "approval-witnesses" in target.casefold()
+            or _replaces_witness_root(target, cwd)
+            or (relative and cwd is not None and _replaces_witness_root(".", cwd))
+        ):
+            return "model tools cannot mutate authorization witness storage"
+        if indirect:
+            redirect_mutates = True
+    mutates = redirect_mutates or re.search(
         r"\b(?:rm|rmdir|rd|del|erase|mv|move|cp|copy|rename|ren|mkdir|touch|tee|"
         r"remove-item|move-item|copy-item|rename-item|new-item|set-content|add-content|"
-        r"out-file|clear-content|set-item|rmtree|unlink|replace|write_text|write_bytes|sed)\b|[>]",
+        r"out-file|clear-content|set-item|rmtree|unlink|replace|write_text|write_bytes|sed)\b",
         lowered,
     )
     interpreter = re.search(

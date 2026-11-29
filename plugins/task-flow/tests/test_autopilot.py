@@ -326,6 +326,22 @@ class NextTest(RunFixture):
         self.run_md(rows[:3] + [("d", "-", "10", "done")], mode="full")
         self.assertEqual(self.out("next"), "wait-inbox: 1 items")
 
+    def test_next_frozen_is_not_runnable_not_failed_and_dependents_wait(self):
+        rows = [
+            ("a", "-", "10", "escalated"),
+            ("f", "-", "0", "frozen"),
+            ("b", "f", "0", "approved"),
+            ("c", "-", "0", "approved"),
+        ]
+        self.run_md(rows, mode="full")
+        # One failure plus a frozen task is not two failures in a row.
+        self.assertEqual(self.out("next"), "run c")
+        self.run_md(rows[:3] + [("c", "-", "10", "done")], mode="full")
+        # Only the failed task has an inbox entry; the frozen one adds none.
+        self.assertEqual(self.out("next"), "wait-inbox: 1 items")
+        self.run_md([("f", "-", "0", "frozen"), ("b", "f", "0", "approved")])
+        self.assertEqual(self.out("next"), "done")
+
     def test_breaker_wrong_direction(self):
         self.run_md(
             [
@@ -1005,6 +1021,10 @@ class StackTest(unittest.TestCase):
     def test_stack_refuses_in_progress(self):
         self.task("a", "implementing")
         self.assert_refused(self.stack("a"), "a")
+
+    def test_stack_refuses_frozen(self):
+        self.task("a", "frozen")
+        self.assert_refused(self.stack("a"), "unfreeze")
 
     def test_stack_refuses_duplicate(self):
         self.task("a", "new")

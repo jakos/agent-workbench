@@ -226,7 +226,7 @@ class ScriptTest(DoctorTest):
             self.assertTrue(
                 module in sys.stdlib_module_names
                 or module
-                in {"models", "policy", "phase_gate", "sandbox", "__future__"},
+                in {"models", "policy", "phase_gate", "sandbox", "epics", "__future__"},
                 f"non-stdlib import: {module}",
             )
 
@@ -422,6 +422,39 @@ class SettingsTest(DoctorTest):
 
 
 # --- AC9: ANTHROPIC_API_KEY ----------------------------------------------------------------------
+
+
+class EpicsTest(DoctorTest):
+    def epic(self, epic_id, state, depends):
+        path = self.repo / ".work" / "_epics" / epic_id / "epic.md"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(  # epic files are LF-only
+            f"# Epic: {epic_id}\n- title: T\n- goal: G\n- base: main\n"
+            f"- state: {state}\n- delivery: per-task\n- active-run: none\n"
+            "## Tasks\n| # | Task | Depends on |\n| --- | --- | --- |\n"
+            f"| 1 | {epic_id}-task | {depends} |\n"
+            "## History\n- 2020-01-05T00:00:00Z created — fixture\n".encode()
+        )
+        self.write(
+            f".work/{epic_id}-task/status.md",
+            f"# Status: {epic_id}-task\n- phase: new\n## History\n## Log\n",
+        )
+
+    def test_no_epics_pass(self):
+        self.assertEqual(doctor.check_epics(self.repo).result, "PASS")
+
+    def test_valid_and_broken_epics_warn_with_first_error(self):
+        self.epic("good", "pending", "-")
+        self.epic("alias", "done", "-")  # read as completed: still parses
+        self.epic("broken", "sometimes", "ghost")
+        row = doctor.check_epics(self.repo)
+        self.assertEqual(row.result, "WARN")
+        self.assertIn("broken: state must be one of", row.detail)
+        self.assertNotIn("ghost", row.detail)  # only the first error of each epic
+        self.assertNotIn("good", row.detail)
+        self.assertNotIn("alias", row.detail)
+        self.assertEqual(len(row.fixes), 1)
+        self.assertIn("validate . broken", row.fixes[0])
 
 
 class AnthropicKeyTest(DoctorTest):

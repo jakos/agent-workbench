@@ -63,6 +63,10 @@ Local checks, in fixed order (each is a plain function; every input is an argume
                           on POSIX) and "restart Claude Code".
   8. project config        .claude/task-flow.md absent -> PASS "absent: profile defaults
                           apply"; readable as UTF-8 -> PASS; otherwise FAIL.
+                          Then one `epics` row: every .work/_epics/<id>/epic.md is
+                          parsed as `epics.py validate` does; each one that fails ->
+                          WARN with its first error and the validate command as the
+                          fix; none or all valid -> PASS. Never FAIL.
   9. settings files        each existing .claude/settings.json,
                           .claude/settings.local.json and ~/.claude/settings.json must
                           parse as JSON -> PASS; one that does not -> FAIL (Claude Code
@@ -749,6 +753,42 @@ def check_project_config(project_root: Path) -> Check:
             ["fix: make .claude/task-flow.md valid UTF-8 Markdown"],
         )
     return Check("project config", "PASS", f"readable, {len(text.splitlines())} lines")
+
+
+def check_epics(project_root: Path) -> Check:
+    """Validate every epic under .work/_epics/; a failing one is a WARN, never a FAIL."""
+    import epics
+
+    try:
+        ids = epics.list_epic_ids(project_root)
+    except epics.EpicError as exc:
+        return Check(
+            "epics",
+            "WARN",
+            f"cannot list epics: {exc}",
+            ["fix: make .work/_epics/ a readable directory"],
+        )
+    failing: list[str] = []
+    fixes: list[str] = []
+    for epic_id in ids:
+        errors: list[str] = []
+        try:
+            path = epics.epic_path(project_root, epic_id)
+            epics.parse_epic(epics.read_epic_text(path), epic_id, project_root, errors)
+        except epics.EpicError as exc:
+            errors.append(str(exc))
+        if errors:
+            failing.append(f"{epic_id}: {errors[0].splitlines()[0]}")
+            fixes.append(
+                f"fix: uv run --script <plugin>/scripts/epics.py validate . {epic_id}"
+                " (lists every error), then edit .work/_epics/"
+                f"{epic_id}/epic.md"
+            )
+    if not ids:
+        return Check("epics", "PASS", "none")
+    if not failing:
+        return Check("epics", "PASS", f"{len(ids)} valid")
+    return Check("epics", "WARN", "; ".join(failing), fixes)
 
 
 def settings_paths(project_root: Path, home: Path) -> list[Path]:
@@ -1551,6 +1591,7 @@ def main(argv: list[str] | None = None) -> int:
             ]
     checks.append(check_plugin_source(project, plugin_root, tracked))
     checks.append(check_project_config(project))
+    checks.append(check_epics(project))
     if not codex:
         settings = settings_paths(project, home)
         checks += check_settings(settings)

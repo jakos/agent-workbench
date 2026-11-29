@@ -122,6 +122,7 @@ ATTEMPTS_DIRNAME = "attempts"
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 HEADER_KEYS = ("title", "goal", "base", "state", "delivery", "active-run")
 STATES = ("pending", "active", "paused", "completed")
+STATE_ALIAS_DONE = "done"  # read as `completed`
 DELIVERIES = ("per-task", "epic")
 TASKS_HEADER = ("#", "Task", "Depends on")
 FIELD_RE = re.compile(r"^- ([a-z-]+): (.*)$")
@@ -131,9 +132,11 @@ MULTIPLE_PARENTS_HINT = (
     "an epic task has at most one parent"
 )
 ELIGIBLE_PHASES = ("new", "planned", "approved")
-MEMBER_PHASES = ELIGIBLE_PHASES + (
-    "done",
-)  # a done task may be a member; it never reruns
+# A done task may be a member; it never reruns. A frozen task was set aside before it
+# started: not runnable and not failed, so the epic does not pause and its dependents
+# wait.
+MEMBER_PHASES = ELIGIBLE_PHASES + ("done", "frozen")
+FROZEN_PHASE = "frozen"
 FAILED_PHASES = ("escalated", "blocked")
 IN_PROGRESS_PHASES = (
     "baseline",
@@ -292,8 +295,32 @@ def _table_cells(line: str) -> list[str] | None:
     return [c.strip() for c in line.strip().strip("|").split("|")]
 
 
-def parse_epic(text: str, epic_id: str, root: Path | None = None) -> Epic:
-    """Strictly parse epic.md text; with `root`, also check member tasks exist."""
+def _report(errors: list[str] | None, message: str) -> None:
+    """Raise at once, or, when collecting (`validate`), record and carry on."""
+    if errors is None:
+        raise EpicError(message)
+    errors.append(message)
+
+
+def parse_epic(
+    text: str,
+    epic_id: str,
+    root: Path | None = None,
+    errors: list[str] | None = None,
+    check_tasks: bool = True,
+) -> Epic:
+    """Strictly parse epic.md text; with `root`, also check member tasks exist.
+
+    `state: done` is read as `completed`. With `root`, a dependency on a task outside
+    the epic whose phase is `done` is already satisfied: the row becomes a root. Any
+    other dependency outside the epic is refused. `check_tasks=False` skips only the
+    member-task check.
+
+    With an `errors` list, independent errors (each header field, each Tasks row, each
+    History line, each member task) are appended and parsing carries on; only a broken
+    structure (title line, sections, Tasks header) still stops at once. The caller
+    refuses when the list is not empty.
+    """
     if not text.endswith("\n"):
         raise EpicError("epic.md must end with a newline")
     lines = text.split("\n")[:-1]
@@ -303,39 +330,50 @@ def parse_epic(text: str, epic_id: str, root: Path | None = None) -> Epic:
         raise EpicError(f"invalid epic id {epic_id!r} (expected [a-z0-9][a-z0-9-]*)")
 
     fields: dict[str, str] = {}
+    order: list[str] = []
     index = 1
     while index < len(lines) and lines[index].startswith("- "):
-        match = FIELD_RE.match(lines[index])
+        line = lines[index]
+        index += 1
+        match = FIELD_RE.match(line)
         if not match:
-            raise EpicError(f"malformed header line: {lines[index]!r}")
+            _report(errors, f"malformed header line: {line!r}")
+            continue
         key, value = match.group(1), match.group(2)
         if key in fields:
-            raise EpicError(f"duplicate header field {key!r}")
+            _report(errors, f"duplicate header field {key!r}")
+            continue
         if key not in HEADER_KEYS:
-            raise EpicError(
-                f"unknown header field {key!r} (allowed: {', '.join(HEADER_KEYS)})"
+            _report(
+                errors,
+                f"unknown header field {key!r} (allowed: {', '.join(HEADER_KEYS)})",
             )
+            continue
+        order.append(key)
         if not value:
-            raise EpicError(f"header field {key!r} is empty")
+            _report(errors, f"header field {key!r} is empty")
         fields[key] = value
-        index += 1
-    if tuple(fields) != HEADER_KEYS:
+    if tuple(order) != HEADER_KEYS:
         missing = [k for k in HEADER_KEYS if k not in fields]
         extra_note = "" if not missing else f" (missing: {', '.join(missing)})"
-        raise EpicError(
-            f"the header must hold exactly {', '.join(HEADER_KEYS)}, in order{extra_note}"
+        _report(
+            errors,
+            f"the header must hold exactly {', '.join(HEADER_KEYS)}, in order{extra_note}",
         )
-    state = fields["state"]
-    if state not in STATES:
-        raise EpicError(f"state must be one of {', '.join(STATES)}, got {state!r}")
-    delivery = fields["delivery"]
-    if delivery not in DELIVERIES:
-        raise EpicError(
-            f"delivery must be one of {', '.join(DELIVERIES)}, got {delivery!r}"
+    state = fields.get("state", "")
+    if state == STATE_ALIAS_DONE:
+        state = "completed"  # a common hand edit; the next mutation writes `completed`
+    if "state" in fields and state not in STATES:
+        _report(errors, f"state must be one of {', '.join(STATES)}, got {state!r}")
+    delivery = fields.get("delivery", "")
+    if "delivery" in fields and delivery not in DELIVERIES:
+        _report(
+            errors,
+            f"delivery must be one of {', '.join(DELIVERIES)}, got {delivery!r}",
         )
-    active_run = fields["active-run"]
+    active_run = fields.get("active-run", "none")
     if active_run != "none" and not ID_RE.match(active_run):
-        raise EpicError(f"active-run must be 'none' or a run id, got {active_run!r}")
+        _report(errors, f"active-run must be 'none' or a run id, got {active_run!r}")
 
     sections: list[tuple[str, list[str]]] = []
     while index < len(lines):
@@ -355,26 +393,34 @@ def parse_epic(text: str, epic_id: str, root: Path | None = None) -> Epic:
             f"epic.md must hold exactly '## Tasks' then '## History', got {names}"
         )
 
-    tasks = _parse_tasks(sections[0][1], epic_id)
-    history = _parse_history(sections[1][1])
+    tasks = _parse_tasks(sections[0][1], epic_id, errors, root)
+    history = _parse_history(sections[1][1], errors)
     epic = Epic(
         epic_id=epic_id,
-        title=fields["title"],
-        goal=fields["goal"],
-        base=fields["base"],
+        title=fields.get("title", ""),
+        goal=fields.get("goal", ""),
+        base=fields.get("base", ""),
         state=state,
         delivery=delivery,
         active_run=active_run,
         tasks=tasks,
         history=history,
     )
-    if root is not None:
+    if root is not None and check_tasks:
         for row in tasks:
-            require_member_task(root, row.task_id)
+            try:
+                require_member_task(root, row.task_id)
+            except EpicError as exc:
+                _report(errors, str(exc))
     return epic
 
 
-def _parse_tasks(body: list[str], epic_id: str) -> list[EpicTask]:
+def _parse_tasks(
+    body: list[str],
+    epic_id: str,
+    errors: list[str] | None = None,
+    root: Path | None = None,
+) -> list[EpicTask]:
     rows: list[str] = []
     header_seen = False
     for line in body:
@@ -382,7 +428,8 @@ def _parse_tasks(body: list[str], epic_id: str) -> list[EpicTask]:
             continue
         cells = _table_cells(line)
         if cells is None:
-            raise EpicError(f"malformed Tasks row (not a table line): {line!r}")
+            _report(errors, f"malformed Tasks row (not a table line): {line!r}")
+            continue
         if not header_seen:
             if cells != list(TASKS_HEADER):
                 raise EpicError(
@@ -396,38 +443,72 @@ def _parse_tasks(body: list[str], epic_id: str) -> list[EpicTask]:
         rows.append(line)
     tasks: list[EpicTask] = []
     seen: set[str] = set()
+    # Every row's task, so a forward dependency is told apart from one outside the epic.
+    row_ids = {
+        cells[1]
+        for cells in map(_table_cells, rows)
+        if cells and len(cells) == len(TASKS_HEADER)
+    }
     for number, line in enumerate(rows, 1):
         cells = _table_cells(line)
         assert cells is not None
         if len(cells) != len(TASKS_HEADER):
-            raise EpicError(f"malformed Tasks row (needs 3 cells): {line!r}")
+            _report(errors, f"malformed Tasks row (needs 3 cells): {line!r}")
+            continue
         cell_number, task_id, deps_text = cells
         if cell_number != str(number):
-            raise EpicError(
+            _report(
+                errors,
                 f"Tasks rows are numbered from 1 in order; expected {number}, "
-                f"got {cell_number!r} in {line!r}"
+                f"got {cell_number!r} in {line!r}",
             )
         if not ID_RE.match(task_id):
-            raise EpicError(f"invalid task id in Tasks row: {task_id!r}")
+            _report(errors, f"invalid task id in Tasks row: {task_id!r}")
+            continue
         if task_id in seen:
-            raise EpicError(f"task id repeats in the Tasks table: {task_id}")
+            _report(errors, f"task id repeats in the Tasks table: {task_id}")
+            continue
         seen.add(task_id)
-        if deps_text == "-":
-            depends = None
-        else:
+        depends = None
+        if deps_text != "-":
             parents = [d.strip() for d in deps_text.split(",")]
             if len(parents) > 1 or any(not p for p in parents):
-                raise EpicError(
+                _report(
+                    errors,
                     f"{task_id} lists {deps_text!r}: an epic task has at most one "
-                    f"parent ({MULTIPLE_PARENTS_HINT})"
+                    f"parent ({MULTIPLE_PARENTS_HINT})",
                 )
-            parent = parents[0]
-            if parent not in seen:
-                raise EpicError(
-                    f"{task_id} depends on {parent!r}, which is not an earlier row "
-                    "(forward, dangling and cyclic dependencies are refused)"
+            elif parents[0] not in seen and parents[0] not in row_ids:
+                # A dependency on a task outside the epic: satisfied when it is done.
+                outside = parents[0]
+                try:
+                    phase = (
+                        status_phase(root, outside)
+                        if root is not None and ID_RE.match(outside)
+                        else None
+                    )
+                except EpicError as exc:
+                    _report(
+                        errors,
+                        f"{task_id} depends on {outside!r}, which is not an earlier "
+                        f"row nor a known task ({exc})",
+                    )
+                else:
+                    if phase != "done":
+                        _report(
+                            errors,
+                            f"{task_id} depends on {outside!r}, a task outside the "
+                            f"epic that is not done (phase {phase or 'unknown'}); "
+                            "only a done task outside the epic counts as satisfied",
+                        )
+            elif parents[0] not in seen:
+                _report(
+                    errors,
+                    f"{task_id} depends on {parents[0]!r}, which is not an earlier row "
+                    "(forward, dangling and cyclic dependencies are refused)",
                 )
-            depends = parent
+            else:
+                depends = parents[0]
         tasks.append(EpicTask(number=number, task_id=task_id, depends=depends))
     if not header_seen:
         raise EpicError("the '## Tasks' section has no header row")
@@ -435,23 +516,25 @@ def _parse_tasks(body: list[str], epic_id: str) -> list[EpicTask]:
     return tasks
 
 
-def _parse_history(body: list[str]) -> list[str]:
+def _parse_history(body: list[str], errors: list[str] | None = None) -> list[str]:
     entries: list[str] = []
-    for line in body:
-        if not line.strip():
-            continue
+    lines = [line for line in body if line.strip()]
+    for line in lines:
         match = HISTORY_RE.match(line)
         if not match:
-            raise EpicError(f"malformed History line: {line!r}")
+            _report(errors, f"malformed History line: {line!r}")
+            continue
         try:
             moment = datetime.fromisoformat(match.group(1))
         except ValueError:
-            raise EpicError(f"History timestamp is not ISO: {line!r}") from None
+            _report(errors, f"History timestamp is not ISO: {line!r}")
+            continue
         if moment.tzinfo is None:
-            raise EpicError(f"History timestamp needs a zone: {line!r}")
+            _report(errors, f"History timestamp needs a zone: {line!r}")
+            continue
         entries.append(line)
-    if not entries:
-        raise EpicError("the '## History' section must hold at least one entry")
+    if not lines:
+        _report(errors, "the '## History' section must hold at least one entry")
     return entries
 
 
@@ -480,7 +563,7 @@ def load_epic(root: Path, epic_id: str, check_tasks: bool = True) -> Epic:
     path = epic_path(root, epic_id)
     if not path.is_file():
         raise EpicError(f"no epic {epic_id!r} under {work_dir(root) / EPICS_DIRNAME}")
-    epic = parse_epic(read_epic_text(path), epic_id, root if check_tasks else None)
+    epic = parse_epic(read_epic_text(path), epic_id, root, check_tasks=check_tasks)
     epic.path = path
     return epic
 
@@ -1172,8 +1255,18 @@ def cmd_unlink(args: argparse.Namespace) -> str:
 
 
 def cmd_validate(args: argparse.Namespace) -> str:
+    """Report every independent error of the epic at once, one per line."""
     root = Path(args.root)
-    epic = load_epic(root, args.epic_id)
+    path = epic_path(root, args.epic_id)
+    if not path.is_file():
+        raise EpicError(
+            f"no epic {args.epic_id!r} under {work_dir(root) / EPICS_DIRNAME}"
+        )
+    errors: list[str] = []
+    epic = parse_epic(read_epic_text(path), args.epic_id, root, errors)
+    if errors:
+        raise EpicError("\n".join(errors))
+    epic.path = path
     derived = derive_state(root, epic)
     if epic.state != derived:
         raise EpicError(
@@ -1245,7 +1338,7 @@ def mermaid_diagram(root: Path, epic: Epic) -> str:
 
 
 def blocker_chain(root: Path, epic: Epic, task_id: str) -> str:
-    """The failed tasks this task transitively depends on, nearest first."""
+    """The failed or frozen tasks this task transitively depends on, nearest first."""
     by_id = {row.task_id: row for row in epic.tasks}
     seen: set[str] = set()
     chain: list[str] = []
@@ -1256,7 +1349,7 @@ def blocker_chain(root: Path, epic: Epic, task_id: str) -> str:
             return
         seen.add(row.depends)
         parent = row.depends
-        if status_phase(root, parent) in FAILED_PHASES:
+        if status_phase(root, parent) in (*FAILED_PHASES, FROZEN_PHASE):
             chain.append(f"{parent} ({status_phase(root, parent)})")
         walk(parent)
 
@@ -1276,6 +1369,11 @@ def next_action(root: Path, epic: Epic, task_id: str) -> str:
         )
     if phase in IN_PROGRESS_PHASES:
         return f"resume: /task-flow:task-run {task_id}"
+    if phase == FROZEN_PHASE:
+        return (
+            "frozen; unfreeze with phase_gate.py transition --to new "
+            "--message <reason>; dependents wait"
+        )
     if epic.active_run != "none":
         return f"runs in run {epic.active_run} via /task-flow:task-autopilot {epic.active_run}"
     return f"starts when the epic runs: /task-flow:task-epic run {epic.epic_id}"
