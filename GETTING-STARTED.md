@@ -103,6 +103,7 @@ Nothing below needs invoking. The skills fire on their own:
 | Adding Python, a pyproject, ruff or git hooks | `python-tooling` |
 | Something broken, intermittent, or a fix didn't hold | `debug-systematically` |
 | Committing, slicing work, opening a PR | `commit-and-pr` |
+| Writing a README, docs page, release note or report | `write-docs` |
 
 If the repo is a Python *service*, also install the `python-service` kit from
 `claude-python-service` — it adds layering and test-suite skills that do not belong in
