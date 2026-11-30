@@ -475,6 +475,23 @@ class GatesTest(unittest.TestCase):
         self.assertNotIn("some ruff noise", lines)
         self.assertNotIn("Apply fixes with `ruff check --fix`.", lines)
 
+    def test_excerpt_picks_prettier_warnings(self):
+        output = (
+            "> prettier --check e2e\nChecking formatting...\n"
+            "[warn] e2e/a.spec.ts\n"
+            "[warn] Code style issues found in the above file. Run Prettier with --write to fix.\n"
+        )
+        self.assertEqual(
+            gates.excerpt(output, False, 600),
+            [
+                "[warn] e2e/a.spec.ts",
+                (
+                    "[warn] Code style issues found in the above file. "
+                    "Run Prettier with --write to fix."
+                ),
+            ],
+        )
+
     def test_excerpt_fallback_last_lines_and_limit(self):
         unmatched = "\n".join(f"plain line {i:03d}" for i in range(1, 101))
         lines = gates.excerpt(unmatched, False, 600)
