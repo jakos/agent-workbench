@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.23.1 - 2026-11-30
+
+### Fixes
+
+- fix(task-flow): after the baseline, accept a failing check whose excerpt has no recognised error line (a formatter's warnings, say); the gate refused such `checks-<n>.md` files that `gates.py` wrote itself, leaving fix, review and escalation all refused
+- fix(task-flow): `gates.py` picks `[warn]` and `[error]` lines (Prettier) as the failure excerpt
+
+### Other
+
+- docs: describe task-flow 0.23.1 in `docs/task-flow-0.23.1.md`
+
 ## 0.23.0 - 2026-11-29
 
 ### Features

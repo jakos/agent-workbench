@@ -834,10 +834,18 @@ class ReviewContractTest(unittest.TestCase):
                     "unparsed baseline failure in checks-0",
                 )
                 self.assertTrue(self.verdict(review, failure, baseline))
-        # A round after the baseline still needs parseable failure detail.
-        with self.assertRaises(ValueError):
+        # A round after the baseline keeps its raw lines as the evidence.
+        self.assertEqual(
             role_contracts.parse_checks(
                 checks_fixture(1, "FAIL", "exit status 1\n"),
+                round_number=1,
+                commands=commands,
+            ).failures[("python", "test_feature.py")],
+            {"exit status 1"},
+        )
+        with self.assertRaises(ValueError):
+            role_contracts.parse_checks(
+                checks_fixture(1, "FAIL", ""),
                 round_number=1,
                 commands=commands,
             )
@@ -871,16 +879,74 @@ class ReviewContractTest(unittest.TestCase):
         self.assertEqual(len(evidence.failures), 1)
         for text in (
             checks_fixture().replace("| PASS | 0 |", "| PASS | 1 |"),
-            checks_fixture(result="FAIL", evidence="[no evidence]"),
-            checks_fixture(result="FAIL", evidence="1 failed"),
-            checks_fixture(result="ERROR", evidence="ERROR"),
+            checks_fixture(result="FAIL", evidence=""),
             checks_fixture(
-                result="FAIL", evidence="Traceback (most recent call last):"
+                result="FAIL", evidence="\n".join(f"line {i}" for i in range(36))
             ),
+            checks_fixture(result="FAIL", evidence="output truncated"),
         ):
             with self.assertRaises(ValueError):
                 role_contracts.parse_checks(
                     text, round_number=1, commands=["python test_feature.py"]
+                )
+        # After the baseline a short excerpt counts without a recognised line.
+        for detail in ("1 failed", "ERROR", "Traceback (most recent call last):"):
+            with self.subTest(detail=detail):
+                parsed = role_contracts.parse_checks(
+                    checks_fixture(result="FAIL", evidence=detail),
+                    round_number=1,
+                    commands=["python test_feature.py"],
+                )
+                self.assertEqual(
+                    parsed.failures[("python", "test_feature.py")], {detail}
+                )
+
+    def test_gates_fallback_excerpt_parses_in_every_round(self) -> None:
+        # A formatter check prints no line any pattern knows; gates.py then keeps
+        # the last lines, and the gate must accept what gates.py wrote.
+        command = "npm run check"
+        output = (
+            "> prettier --check e2e\nChecking formatting...\n"
+            "src/a.spec.ts\nCode style issues found in the above file.\n"
+        )
+        detail = role_contracts.gates.excerpt(output, False, 600)
+        self.assertIn("Code style issues found in the above file.", detail)
+        rendered = {
+            round_number: role_contracts.gates.render(
+                round_number,
+                "fixture",
+                600,
+                [
+                    {
+                        "number": 1,
+                        "command": command,
+                        "status": "FAIL",
+                        "exit": 1,
+                        "duration": 1,
+                        "detail": detail,
+                    }
+                ],
+            )
+            for round_number in (0, 1, 3)
+        }
+        baseline = role_contracts.parse_checks(
+            rendered[0], round_number=0, commands=[command]
+        )
+        for round_number in (1, 3):
+            with self.subTest(round=round_number):
+                current = role_contracts.parse_checks(
+                    rendered[round_number],
+                    round_number=round_number,
+                    commands=[command],
+                )
+                self.assertEqual(set(current.failures), {("npm", "run", "check")})
+                self.assertEqual(
+                    role_contracts.classify_checks(current, None),
+                    (set(), {("npm", "run", "check")}),
+                )
+                self.assertEqual(
+                    role_contracts.classify_checks(current, baseline),
+                    ({("npm", "run", "check")}, set()),
                 )
         self.assertFalse(
             self.verdict(VALID_REVIEW.replace("## Findings\nnone", "## Findings\n"))

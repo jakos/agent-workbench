@@ -689,7 +689,10 @@ def parse_checks(text: str, *, round_number: int, commands: list[str]) -> CheckE
             # checks-0.md, which the reviewer reads.
             failures[identity] = {UNPARSED_BASELINE}
             continue
-        if not _parseable_failure(evidence):
+        # After the baseline any bounded excerpt counts, recognised line or not:
+        # gates.py falls back to the output's last lines (a formatter's `[warn]`
+        # lines, say), and refusing them would leave the round no legal move.
+        if not _bounded_failure(evidence):
             raise ValueError("malformed or insufficient failure evidence")
         failures[identity] = evidence
     for identity, value in results.items():
@@ -709,10 +712,17 @@ def parse_checks(text: str, *, round_number: int, commands: list[str]) -> CheckE
 UNPARSED_BASELINE = "unparsed baseline failure"
 
 
+def _bounded_failure(evidence: set[str]) -> bool:
+    return (
+        bool(evidence)
+        and len(evidence) <= 35
+        and not any("truncated" in line.lower() for line in evidence)
+    )
+
+
 def _parseable_failure(evidence: set[str]) -> bool:
     return not (
-        not evidence
-        or len(evidence) > 35
+        not _bounded_failure(evidence)
         or not any(
             re.search(
                 r"test_\w+|\w+(?:Error|Exception)\b|\S+:\d+(?::\d+)?:\s*\S|(?:error|fatal|refused|cannot|not found|timed out)[: ]+\S.*",

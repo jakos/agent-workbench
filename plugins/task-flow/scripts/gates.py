@@ -119,6 +119,7 @@ EXCERPT_PATTERNS = [
     re.compile(r"^Found \d+ errors?"),
     re.compile(r"^\S+:\d+(:\d+)?: (error|warning|fatal)\b"),
     re.compile(r"^(error|fatal): "),
+    re.compile(r"^\[(warn|error)\] \S"),
 ]
 
 

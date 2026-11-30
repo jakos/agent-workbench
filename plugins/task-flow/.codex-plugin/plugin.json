@@ -1,6 +1,6 @@
 {
   "name": "task-flow",
-  "version": "0.23.0",
+  "version": "0.23.1",
   "description": "Plan and review software changes using Task Flow and Git worktrees.",
   "skills": "./codex/skills/",
   "hooks": "./codex/hooks.json"
